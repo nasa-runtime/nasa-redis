@@ -1,5 +1,7 @@
 # 公开交付清单
 
+[中文](RELEASE-CHECKLIST.md) | [English](RELEASE-CHECKLIST.en.md)
+
 本清单用于核对 nasa-redis 的公开产品合同和不可原地替换的 registry 归档。版本上传授权必须由维护者明确
 给出；完成本地构建不等于获得上传授权。
 
@@ -14,6 +16,7 @@
 - [REDIS-JOB.md](REDIS-JOB.md) 与 [REDIS-PARTITION.md](REDIS-PARTITION.md) 的状态机、配置默认值、
   观测指标、故障语义和不提供的能力与实现一致。
 - Javadoc、示例、配置键、POM 的 `description`、依赖版本、许可证、SCM 与问题入口保持一致。
+- 中英文文档入口、配置默认值与失败边界一致；JDK 最低要求为 21，构建门禁不设上限，产物保持 Java 21 字节码。
 - 所有公开文本只描述当前有效的业务能力和约束，不包含开发批次、工作流水、工具归因、短期诊断内容或
   不再成立的入口。
 - 同时检查 Markdown、Javadoc、源码与 Lua 注释、配置说明及 POM 元数据，使用语义化标题，不以内部编号或
@@ -40,7 +43,7 @@ mvn -B -ntp clean verify
   和本清单。
 - 直接读取主 JAR 中的公开文档与嵌入 POM，和目标提交逐项核对；sources JAR 的源码与运行制品对应，
   javadoc JAR 中可以读到分区执行、PEL 恢复、确认边界和使用示例。
-- sources JAR 和 javadoc JAR 能正常读取；公开 API 文档不存在缺失入口或与签名不一致的参数、返回语义。
+- sources JAR 和 javadoc JAR 能正常读取，并包含与主 JAR 一致的中英文说明和许可证；公开 API 文档不存在缺失入口或与签名不一致的参数、返回语义。
 - 所有归档均不包含本地质量程序及其产物、本机日志、IDE 元数据、密钥、凭据或工作目录。
 - 检查重定位后的 Java 包名、公开配置类型、Spring AOT 入口和文档示例一致；需要调用方重新编译的边界须明确说明。
 - 检查最终签名的主 JAR、sources JAR、javadoc JAR 与 POM 的摘要，保证 Central 和 GitHub 附件使用同一组内容。

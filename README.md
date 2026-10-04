@@ -1,9 +1,11 @@
 # nasa-redis
 
+[中文](README.md) | [English](README.en.md)
+
 > 名称声明：本项目是独立开源项目，与美国国家航空航天局不存在隶属、赞助、背书或官方项目关系；
 > 详见 [NOTICE](NOTICE)。
 
-面向 JDK 21 的 Redis 基础设施库。核心能力是基于 Redis Cluster 的无中心分布式任务调度：
+面向 JDK 21 及以上版本的 Redis 基础设施库。核心能力是基于 Redis Cluster 的无中心分布式任务调度：
 通过 `@RedisJob` 声明 Cron、fixed rate、fixed delay 或手工任务，以持久 Run、租约、fencing token、
 Stream 派发和 `XAUTOCLAIM` 完成故障恢复；根任务还可以按实际具备某个 Worker 能力的节点冻结快照，
 向全体目标一对一 Fanout 分片，并对通知回执、重发、重分配、取消和聚合终态负责。
@@ -32,7 +34,10 @@ Task，Future 真实结束后再以 holder-fenced Lua 原子确认。批量传�
 </dependency>
 ```
 
-要求 JDK 21+、Maven 3.6.3+。Stream 分区接管需要 Redis 6.2+ 的 `XAUTOCLAIM`。
+构建与运行最低要求 JDK 21，允许使用更高版本；构建工具要求 Maven 3.6.3+。
+Maven 的 JDK 要求为 `[21,)`，不设上限；`release=21` 保持 Java 21 API 与字节码基线，不限定构建或运行必须使用 JDK 21。
+源码构建还要求 Lombok 与所用 JDK 的编译器兼容；当前构建依赖使用 Lombok `1.18.42`，可选用 JDK 21 或 25 构建。
+Stream 分区接管需要 Redis 6.2+ 的 `XAUTOCLAIM`。
 RedisJob 默认使用 Redis 7+ 的 Sharded Pub/Sub；选择
 `BROADCAST` 降级模式时最低要求 Redis 6.2，并需要评估普通 Pub/Sub 在 Cluster 总线上的放大量。
 

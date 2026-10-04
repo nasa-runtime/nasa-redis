@@ -1,5 +1,7 @@
 # RedisJob 架构与运行指南
 
+[中文](REDIS-JOB.md) | [English](REDIS-JOB.en.md)
+
 RedisJob 是 `nasa-redis` 内置的 Redis 原生分布式任务调度器。它以 Redis 中的任务定义、Run、Stream、
 租约与恢复索引作为控制面，不建立应用级主节点，也不要求额外数据库或独立调度服务。
 

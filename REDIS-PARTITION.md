@@ -1,5 +1,7 @@
 # RedisPartition 架构与运行指南
 
+[中文](REDIS-PARTITION.md) | [English](REDIS-PARTITION.en.md)
+
 RedisPartition 是 `nasa-redis` 内置的 Redis Stream 分区消费运行时。它按稳定业务键把消息路由到固定分区，
 每个分区由 Redis 分布式锁授予单一消费 owner；应用实例扩缩容、退出或失去锁权威后，其它实例重新分配分区，
 并通过 `XAUTOCLAIM` 接管已经进入 PEL 的未确认消息。
