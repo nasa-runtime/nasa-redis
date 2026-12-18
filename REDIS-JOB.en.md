@@ -7,6 +7,18 @@ indexes form its control plane. It needs neither an application leader nor a sep
 Use it for periodic work, idempotent manual triggers, serial jobs, bounded retries, leased long-running work, and Fanout
 that partitions a root's input across currently compatible executors.
 
+## RedisJob and counters across Java, Rust and Go
+
+Use the same Redis source `primary`, namespace `billing`, manual job `wallet-sweep` and JSON schema `wallet-sweep`. Retry request `settle-42` with its original payload to recover the same Run ID while the record exists.
+
+| Client | Submit the request | Decrement a Hash field by zero |
+| --- | --- | --- |
+| Java | `scheduler.triggerJson("wallet-sweep", "settle-42", params)` | `proxy.hDecrByIdempotent(key, field, 0L, nonce)` |
+| Rust | `control.trigger(&definition, "settle-42", &payload).await?` | `client.h_decr_by_idempotent(key, field, 0, nonce).await?` |
+| Go | `profile.ManualFire(ctx, definition, "settle-42", payload)` | `counter.HDecrBy(ctx, key, field, nonce, 0)` |
+
+For shared counters, use the Java-compatible profile and the same layout marker (`redisProxy` for `primary`). A retry returns the original value. Keep Fanout cancellation and cleanup under one compatible coordinator implementation per source and namespace. See [setup, handlers, permissions and failure outcomes](REDIS-JOB-INTEROP.en.md).
+
 ## Capabilities and boundaries
 
 The runtime supports Spring six-field Cron, fixed rate, fixed delay, manual triggers; `SERIAL_QUEUE`,

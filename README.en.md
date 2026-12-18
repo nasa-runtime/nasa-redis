@@ -10,6 +10,8 @@ Redis infrastructure for **JDK 21 or later**. Its central capability is decentra
 and `XAUTOCLAIM` support recovery. A root job can freeze a snapshot of nodes that actually provide a compatible Worker,
 partition input one-to-one across those members, and manage Fanout receipts, redelivery, reassignment, cancellation, and aggregation.
 
+**Java, Rust and Go can share RedisJob runs and nonce receipts.** See [cross-language calls and configuration](REDIS-JOB-INTEROP.en.md) for manual triggers, retries and Fanout boundaries.
+
 [RedisPartition](REDIS-PARTITION.en.md) routes stable business keys to fixed Redis Stream partitions. Exclusive locks,
 Redis-time membership, notification-driven and periodic rebalancing, `XAUTOCLAIM`, and acknowledgment fencing grant
 one valid consumer owner per partition. Redis batches become per-message local Partition Tasks using `partitionKey`;
@@ -41,6 +43,18 @@ Building and running require JDK 21 or later; builds require Maven 3.6.3+. The M
 Source builds also require Lombok to support the selected JDK compiler. The build uses Lombok `1.18.42`; JDK 21 or 25 can be used to build it.
 Stream takeover needs Redis 6.2+ for `XAUTOCLAIM`. RedisJob's default Sharded Pub/Sub needs Redis 7+; `BROADCAST`
 supports Redis 6.2 but requires assessing ordinary Pub/Sub amplification on the Cluster bus.
+
+## RedisJob and counters across Java, Rust and Go
+
+Use the same Redis source `primary`, namespace `billing`, manual job `wallet-sweep` and JSON schema `wallet-sweep`. Retry request `settle-42` with its original payload to recover the same Run ID while the record exists.
+
+| Client | Submit the request | Decrement a Hash field by zero |
+| --- | --- | --- |
+| Java | `scheduler.triggerJson("wallet-sweep", "settle-42", params)` | `proxy.hDecrByIdempotent(key, field, 0L, nonce)` |
+| Rust | `control.trigger(&definition, "settle-42", &payload).await?` | `client.h_decr_by_idempotent(key, field, 0, nonce).await?` |
+| Go | `profile.ManualFire(ctx, definition, "settle-42", payload)` | `counter.HDecrBy(ctx, key, field, nonce, 0)` |
+
+For shared counters, use the Java-compatible profile and the same layout marker (`redisProxy` for `primary`). A retry returns the original value. Keep Fanout cancellation and cleanup under one compatible coordinator implementation per source and namespace. See [setup, handlers, permissions and failure outcomes](REDIS-JOB-INTEROP.en.md).
 
 ## Core value and architecture
 

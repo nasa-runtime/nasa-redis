@@ -8,6 +8,18 @@ RedisJob 是 `nasa-redis` 内置的 Redis 原生分布式任务调度器。它�
 适用场景包括周期任务、手工幂等触发、串行任务、失败重试、长任务租约恢复，以及由一个根任务收集数据后，
 按当前兼容执行器数量切分并定向发送到集群节点的 Fanout 任务。
 
+## Java、Rust 和 Go 的 RedisJob 与计数互通
+
+三端连接相同 Redis，使用来源 `primary`、命名空间 `billing`、手工任务 `wallet-sweep` 和同名 JSON schema。在去重记录有效期内，用原参数重试请求 `settle-42` 会得到同一个 Run ID。
+
+| 端 | 提交手工任务 | Hash 字段减零 |
+| --- | --- | --- |
+| Java | `scheduler.triggerJson("wallet-sweep", "settle-42", params)` | `proxy.hDecrByIdempotent(key, field, 0L, nonce)` |
+| Rust | `control.trigger(&definition, "settle-42", &payload).await?` | `client.h_decr_by_idempotent(key, field, 0, nonce).await?` |
+| Go | `profile.ManualFire(ctx, definition, "settle-42", payload)` | `counter.HDecrBy(ctx, key, field, nonce, 0)` |
+
+共享计数器时选择 Java 兼容协议，统一布局标识，默认来源 `primary` 对应 `redisProxy`。重复请求返回首次值。同一来源和命名空间内的 Fanout 取消与回收应交给一种兼容的协调器实现。详见[三端初始化、处理器、权限和失败语义](REDIS-JOB-INTEROP.md)。
+
 ## 能力边界
 
 RedisJob 提供：

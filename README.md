@@ -10,6 +10,8 @@
 Stream 派发和 `XAUTOCLAIM` 完成故障恢复；根任务还可以按实际具备某个 Worker 能力的节点冻结快照，
 向全体目标一对一 Fanout 分片，并对通知回执、重发、重分配、取消和聚合终态负责。
 
+**Java、Rust 和 Go 可以共享 RedisJob 任务记录和 nonce 计数凭证。** [三端接入与调用示例](REDIS-JOB-INTEROP.md)介绍如何跨语言提交、重试和处理 Fanout。
+
 另一项核心能力是 [RedisPartition](REDIS-PARTITION.md)：按稳定业务键把消息路由到固定 Redis Stream 分区，
 以每分区独占锁、Redis 服务端时间成员心跳、通知加周期再平衡、`XAUTOCLAIM` 和 ACK fencing，保证集群中
 同一分区任一时刻只有一个有效消费 owner；Redis 批量读取后按单条消息的 `partitionKey` 进入本地 Partition
@@ -40,6 +42,18 @@ Maven 的 JDK 要求为 `[21,)`，不设上限；`release=21` 保持 Java 21 API
 Stream 分区接管需要 Redis 6.2+ 的 `XAUTOCLAIM`。
 RedisJob 默认使用 Redis 7+ 的 Sharded Pub/Sub；选择
 `BROADCAST` 降级模式时最低要求 Redis 6.2，并需要评估普通 Pub/Sub 在 Cluster 总线上的放大量。
+
+## Java、Rust 和 Go 的 RedisJob 与计数互通
+
+三端连接相同 Redis，使用来源 `primary`、命名空间 `billing`、手工任务 `wallet-sweep` 和同名 JSON schema。在去重记录有效期内，用原参数重试请求 `settle-42` 会得到同一个 Run ID。
+
+| 端 | 提交手工任务 | Hash 字段减零 |
+| --- | --- | --- |
+| Java | `scheduler.triggerJson("wallet-sweep", "settle-42", params)` | `proxy.hDecrByIdempotent(key, field, 0L, nonce)` |
+| Rust | `control.trigger(&definition, "settle-42", &payload).await?` | `client.h_decr_by_idempotent(key, field, 0, nonce).await?` |
+| Go | `profile.ManualFire(ctx, definition, "settle-42", payload)` | `counter.HDecrBy(ctx, key, field, nonce, 0)` |
+
+共享计数器时选择 Java 兼容协议，统一布局标识，默认来源 `primary` 对应 `redisProxy`。重复请求返回首次值。同一来源和命名空间内的 Fanout 取消与回收应交给一种兼容的协调器实现。详见[三端初始化、处理器、权限和失败语义](REDIS-JOB-INTEROP.md)。
 
 ## 核心价值与运行架构
 
