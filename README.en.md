@@ -410,7 +410,8 @@ types are String `0x01`, Hash `0x02`, ZSet `0x03`, and the resulting SHA-256 is 
 and field/member with the same length-prefix rule, then masks the first four-byte big-endian integer with `ledger-shards - 1`.
 Direction and delta never enter the evidence digest.
 
-Nonces must remain stable across retries. Random regeneration defeats deduplication, and replay after expiry applies again.
+Nonces must remain stable across retries. A missing, empty or Unicode whitespace-only nonce is rejected. Leading and
+trailing spaces in a valid nonce are part of its identity. Random regeneration defeats deduplication, and replay after expiry applies again.
 The default seven-day window does not enforce nonnegative balances or replace durable financial ledgers, uniqueness,
 or Redis durability. Native type/value/NaN/int64 errors do not register a nonce; after correcting the target, the same
 nonce may retry. `RedisIdempotentCounterException.getCode()` provides structured reasons.

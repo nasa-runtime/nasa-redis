@@ -604,13 +604,23 @@ final class RedisIdempotentCounter {
     }
 
     /**
-     * 业务作用：拒绝会让公开 Idempotent 方法悄然退化成普通计数的空 nonce。
+     * 业务作用：在派生账本身份前按 Unicode White_Space 判定全空白 nonce，避免无业务标识的请求共用凭证。
+     *
+     * <p>参数说明:
+     * <ul>
+     *     <li>{@code nonce}：业务事件的原始标识，合法标识的前后空白也参与摘要。</li>
+     * </ul>
+     * <p>返回: 校验通过时保留原始标识，缺失、空串或全空白时在计数写入前拒绝。
      *
      * @param nonce 业务幂等标识
-     * 返回: 无返回值；null、空串或全空白会拒绝。
+     * @throws IllegalArgumentException 标识缺失或全部由 Unicode 空白组成
      */
     private static void requireNonce(String nonce) {
-        if (nonce == null || nonce.isBlank()) throw new IllegalArgumentException("nonce must not be blank");
+        // White_Space 由分隔符、制表到回车的控制字符和 NEXT LINE 组成，包含不换行空格。
+        if (nonce == null || nonce.codePoints().allMatch(code ->
+                Character.isSpaceChar(code) || (code >= 0x09 && code <= 0x0D) || code == 0x85)) {
+            throw new IllegalArgumentException("nonce must not be blank");
+        }
     }
 
     @FunctionalInterface
