@@ -30,7 +30,7 @@ Task，Future 真实结束后再以 holder-fenced Lua 原子确认。批量传�
 <dependency>
     <groupId>io.github.nasa-runtime</groupId>
     <artifactId>nasa-redis</artifactId>
-    <version>2.0.2</version>
+    <version>2.0.3</version>
 </dependency>
 ```
 
@@ -419,6 +419,9 @@ Map<String, Long> metrics = scheduler.metrics().snapshot();
 在消息重投、超时重试或任务恢复场景中，调用方无法确定上一次是否已经生效。对应的 `Idempotent` 入口把
 目标变化和 nonce 凭证登记放进同一段 Lua：窗口内同一逻辑计数器与 nonce 只执行一次，所有重放都正常
 返回首次执行后的值，不把重复请求当作异常。
+
+首次调用 `hDecrByIdempotent` 时，减量为零也会写入凭证。字段不存在时创建值为 `0` 的字段，已有整数字段保留原值。
+在两种账本布局下，窗口内用同一 nonce 改为增加 12 都只返回首次结果。
 
 ```java
 long balance = redisProxy.hDecrByIdempotent(

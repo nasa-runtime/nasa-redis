@@ -32,7 +32,7 @@ Counters change a logical value at most once per business nonce within the confi
 <dependency>
     <groupId>io.github.nasa-runtime</groupId>
     <artifactId>nasa-redis</artifactId>
-    <version>2.0.2</version>
+    <version>2.0.3</version>
 </dependency>
 ```
 
@@ -363,6 +363,10 @@ source revalidation, layout gates, full configuration, and operations.
 Ordinary increment/decrement commands apply on every receipt, leaving uncertain retries ambiguous. The `Idempotent`
 entry points atomically combine the counter mutation and nonce evidence in Lua. Replays within the window return the
 first resulting value normally instead of treating duplicates as exceptions.
+
+A first `hDecrByIdempotent` call with a zero delta records a receipt in either ledger layout. It creates a missing
+field with value `0` and preserves an existing integer. Retrying with the same nonce within the window returns
+that first result even if the retry requests an increase of 12.
 
 ```java
 long balance = redisProxy.hDecrByIdempotent(

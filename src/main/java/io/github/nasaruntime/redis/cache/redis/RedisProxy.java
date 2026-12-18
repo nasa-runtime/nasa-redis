@@ -2855,6 +2855,7 @@ public class RedisProxy extends OPS implements Initialization, DisposableBean, S
 
     /**
      * 业务作用：以业务 nonce 原子减少 HASH 字段；默认 7 天窗口内参数或方向漂移也只返回首次结果。
+     * 首次减量为零也登记凭证，缺失字段按零创建，已有整数字段保留原值。
      * nonce 必须由订单、成交等稳定业务事件推导，不能在每次重试时重新生成；窗口可由全局配置调整。
      *
      * @param key     目标 HASH 键
