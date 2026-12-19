@@ -37,13 +37,16 @@ public final class RedisJobKeyspace {
      * 又用了相同 namespace，控制面键、Stream、执行器注册表与 Fanout inbox 也完全不相交；
      * 否则一个数据源的消费者会读到另一个数据源的派发消息并抢走执行权。
      *
-     * @param qualifier         语言无关的 source id
+     * <p>返回：冻结合法来源与命名空间的键前缀。名称或分区数量非法时拒绝构造。
+     *
+     * <p>参数说明：
+     * @param qualifier         语言无关的 source id，仅允许外侧普通空格
      * @param namespace         调度命名空间
      * @param shardCount        调度分片数
      * @param fanoutBucketCount Fanout 桶数
      */
     public RedisJobKeyspace(String qualifier, String namespace, int shardCount, int fanoutBucketCount) {
-        this.qualifier = RedisJobNames.requireName(qualifier, "qualifier");
+        this.qualifier = RedisJobNames.requireName(RedisJobNames.trimQualifier(qualifier), "qualifier");
         this.namespace = RedisJobNames.requireName(namespace, "namespace");
         // qualifier 内禁止分隔符, 否则 (a:b, c) 与 (a, b:c) 会拼出同一个 scope, 两套 Scheduler 的定义、
         // Run、注册表和 Fanout 全部重合, (qualifier, namespace, jobName) 的唯一身份就不成立。
@@ -52,8 +55,12 @@ public final class RedisJobKeyspace {
             throw new IllegalArgumentException("RedisJob qualifier must not contain ':' : " + this.qualifier);
         }
         String scope = this.qualifier + ":" + this.namespace;
-        if (shardCount <= 0) throw new IllegalArgumentException("shardCount must be greater than zero");
-        if (fanoutBucketCount <= 0) throw new IllegalArgumentException("fanoutBucketCount must be greater than zero");
+        if (shardCount <= 0) {
+            throw new IllegalArgumentException("shardCount must be greater than zero");
+        }
+        if (fanoutBucketCount <= 0) {
+            throw new IllegalArgumentException("fanoutBucketCount must be greater than zero");
+        }
         this.shardCount = shardCount;
         this.fanoutBucketCount = fanoutBucketCount;
         this.shardPrefixes = new String[shardCount];

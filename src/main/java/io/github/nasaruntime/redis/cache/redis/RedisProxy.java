@@ -139,13 +139,19 @@ public class RedisProxy extends OPS implements Initialization, DisposableBean, S
     }
 
     /**
-     * 业务作用：归一实例名的书写形式，使配置里的大小写与空白差异不影响匹配。
+     * 业务作用：校验原始来源名并统一默认来源和 Bean 后缀的写法，避免错误名称命中其他实例。
      *
+     * <p>参数说明：
      * @param qualifier 原始实例名
-     * @return 归一后的实例名。
+     * @return 用于登记和查询的实例名。空名称或包含控制字符时拒绝。
      */
     static String qualifierFormat(String qualifier) {
-        qualifier = Objects.requireNonNull(qualifier, "qualifier must not be null").trim();
+        Objects.requireNonNull(qualifier, "qualifier must not be null");
+        // 通过代理直接构造调度器时，后续只能看到归一后的名称，控制字符必须在代理登记和查询前拒绝。
+        if (qualifier.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("qualifier must not contain control characters");
+        }
+        qualifier = qualifier.trim();
         if (qualifier.isEmpty()) {
             throw new IllegalArgumentException("qualifier must not be blank");
         }

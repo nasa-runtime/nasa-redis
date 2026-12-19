@@ -143,15 +143,12 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
      * 但对外只使用不带 Spring Bean 后缀的名字，否则 Go、Rust 侧无法按同一 id 对账。
      *
      * <p>参数说明：
-     * @param qualifier 注解、静态入口或 RedisProxy 声明的数据源名
+     * @param qualifier 注解、静态入口或 RedisProxy 声明的数据源名，只允许外侧普通空格
      * @return 可直接用于路由和配置的规范来源标识。名称非法、后缀重复或默认来源别名有歧义时拒绝。
      */
     public static String sourceId(String qualifier) {
-        String value = Objects.requireNonNull(qualifier, "qualifier must not be null").trim();
-        // 跨端标识限于 ASCII，先排除可能被 Java 忽略大小写比较折叠为保留名的其他字符。
-        if (value.isEmpty() || value.chars().anyMatch(c -> c > 127)) {
-            throw new IllegalArgumentException("RedisJob qualifier must be a non-blank ASCII name");
-        }
+        // 先校验原文，再识别默认来源和 Bean 别名，避免非法字符被裁掉或折叠到保留名。
+        String value = RedisJobNames.trimQualifier(Objects.requireNonNull(qualifier, "qualifier must not be null"));
         if (RedisProxy.PRIMARY.equalsIgnoreCase(value) || "redisProxy".equalsIgnoreCase(value)) {
             return RedisProxy.PRIMARY;
         }

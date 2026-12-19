@@ -362,7 +362,10 @@ the same corresponding source, but external IDs omit the Spring Bean suffix.
 
 Java accepts a single case-insensitive `RedisProxy` suffix and preserves the case of named sources.
 The default Bean is `redisProxy`. Use canonical IDs such as `primary` and `archive` in per-source settings
-and in Go and Rust calls. Java rejects ambiguous names such as `primaryRedisProxy`,
+and in Go and Rust calls. Pass the original name without applying `trim()`. Only ordinary ASCII spaces
+may surround a source name. Proxy registration and lookup, scheduler selection and keyspace construction
+reject control characters anywhere, including tabs, newlines, NUL and DEL.
+Java rejects ambiguous names such as `primaryRedisProxy`,
 `archiveRedisProxyRedisProxy` and `archive RedisProxy` before looking up a scheduler.
 If the proxy is missing or belongs to a different source, Java refuses to create the scheduler or fall back to the default source.
 

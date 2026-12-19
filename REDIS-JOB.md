@@ -482,6 +482,8 @@ Spring Bean 后缀的名字，其它语言才能按同一 id 对账。
 
 Java 只接受一层 `RedisProxy` 后缀，后缀忽略大小写，具名来源本身区分大小写。默认来源的 Bean 名为
 `redisProxy`。在逐源配置、Go 和 Rust 调用中使用 `primary`、`archive` 这样的规范名称。
+来源名仅允许在两端添加普通 ASCII 空格。代理登记和查找、调度器及键空间都拒绝任何位置的控制字符，
+包括制表符、换行、NUL 和 DEL。请传入原始名称，避免提前调用 `trim()` 改变来源身份。
 Java 会在查询调度器前拒绝 `primaryRedisProxy`、`archiveRedisProxyRedisProxy` 和 `archive RedisProxy`
 等歧义写法。代理未登记或实际归属不符时不会建立调度器，也不会回退到默认源。
 

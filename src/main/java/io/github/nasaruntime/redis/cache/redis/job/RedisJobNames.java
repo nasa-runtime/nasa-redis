@@ -17,6 +17,25 @@ final class RedisJobNames {
     private RedisJobNames() {}
 
     /**
+     * 业务作用：在解释 Bean 别名或生成 Redis 键前校验来源原文，避免非法拼写取得已登记来源的身份。
+     *
+     * <p>参数说明：
+     * @param qualifier 调用方提供的来源名，可带外侧普通空格
+     * @return 去掉外侧普通空格的来源名。空白名称、控制字符或非 ASCII 字符会被拒绝。
+     */
+    static String trimQualifier(String qualifier) {
+        // trim 会同时裁掉 NUL 等控制字符，必须先检查原文，不能让非法输入命中已有路由。
+        if (qualifier == null || qualifier.chars().anyMatch(c -> c < ' ' || c > '~')) {
+            throw new IllegalArgumentException("RedisJob qualifier must contain only printable ASCII");
+        }
+        String value = qualifier.trim();
+        if (value.isEmpty()) {
+            throw new IllegalArgumentException("RedisJob qualifier must not be blank");
+        }
+        return value;
+    }
+
+    /**
      * 业务作用：拒绝空白、过长或包含控制字符的协议名称，避免键路由歧义。
      *
      * @param value 待校验名称
