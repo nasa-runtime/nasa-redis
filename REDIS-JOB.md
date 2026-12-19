@@ -480,6 +480,11 @@ public RedisJobResult onMatch(RedisJobContext context) { ... }
 数据源。`primary` 与 `redisProxy`、`match` 与 `matchRedisProxy` 指向同一数据源，但对外一律使用不带
 Spring Bean 后缀的名字，其它语言才能按同一 id 对账。
 
+Java 只接受一层 `RedisProxy` 后缀，后缀忽略大小写，具名来源本身区分大小写。默认来源的 Bean 名为
+`redisProxy`。在逐源配置、Go 和 Rust 调用中使用 `primary`、`archive` 这样的规范名称。
+Java 会在查询调度器前拒绝 `primaryRedisProxy`、`archiveRedisProxyRedisProxy` 和 `archive RedisProxy`
+等歧义写法。代理未登记或实际归属不符时不会建立调度器，也不会回退到默认源。
+
 ### 稳定标识
 
 source id 参与全部对外稳定标识的计算：

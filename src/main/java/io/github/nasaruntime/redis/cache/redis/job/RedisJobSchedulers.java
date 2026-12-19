@@ -142,21 +142,42 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
      * <p>{@code primary} 与 {@code redisProxy}、{@code match} 与 {@code matchRedisProxy} 指向同一数据源，
      * 但对外只使用不带 Spring Bean 后缀的名字，否则 Go、Rust 侧无法按同一 id 对账。
      *
+     * <p>参数说明：
      * @param qualifier 注解、静态入口或 RedisProxy 声明的数据源名
-     * @return 归一后的 source id；输入为空时直接拒绝。
+     * @return 可直接用于路由和配置的规范来源标识。名称非法、后缀重复或默认来源别名有歧义时拒绝。
      */
     public static String sourceId(String qualifier) {
         String value = Objects.requireNonNull(qualifier, "qualifier must not be null").trim();
-        if (value.isEmpty()) throw new IllegalArgumentException("qualifier must not be blank");
+        // 跨端标识限于 ASCII，先排除可能被 Java 忽略大小写比较折叠为保留名的其他字符。
+        if (value.isEmpty() || value.chars().anyMatch(c -> c > 127)) {
+            throw new IllegalArgumentException("RedisJob qualifier must be a non-blank ASCII name");
+        }
         if (RedisProxy.PRIMARY.equalsIgnoreCase(value) || "redisProxy".equalsIgnoreCase(value)) {
             return RedisProxy.PRIMARY;
         }
-        if (value.length() > BEAN_SUFFIX.length()
-                && value.regionMatches(true, value.length() - BEAN_SUFFIX.length(),
-                BEAN_SUFFIX, 0, BEAN_SUFFIX.length())) {
+        if (hasBeanSuffix(value)) {
             value = value.substring(0, value.length() - BEAN_SUFFIX.length());
+            // 只接受一层具名 Bean 后缀。剩余名称若仍可被代理再次解释，就会为同一来源分配另一条路由。
+            if (hasBeanSuffix(value) || RedisProxy.PRIMARY.equalsIgnoreCase(value) || !value.equals(value.trim())) {
+                throw new IllegalArgumentException("ambiguous RedisJob qualifier: " + qualifier);
+            }
         }
-        return value;
+        // 冒号分隔来源和命名空间，不能让一个来源占用另一来源的键前缀。
+        if (value.indexOf(':') >= 0) {
+            throw new IllegalArgumentException("RedisJob qualifier must not contain ':'");
+        }
+        return RedisJobNames.requireName(value, "qualifier");
+    }
+
+    /**
+     * 业务作用：按代理登记规则识别 Bean 后缀，保留具名来源本身的大小写。
+     *
+     * <p>参数说明：
+     * @param value 待识别的来源名称或剥离一层后缀后的名称
+     * @return 名称以 RedisProxy 结尾时返回 true，忽略后缀的大小写。
+     */
+    private static boolean hasBeanSuffix(String value) {
+        return value.regionMatches(true, value.length() - BEAN_SUFFIX.length(), BEAN_SUFFIX, 0, BEAN_SUFFIX.length());
     }
 
     /**
@@ -268,8 +289,9 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
     /**
      * 业务作用：按 source id 建立独占运行时，逐源覆盖项缺失时沿用 job 根级默认参数。
      *
+     * <p>参数说明：
      * @param sourceId 归一后的数据源 id
-     * @return 该数据源的 Scheduler。
+     * @return 仅在实际代理归属与路由标识一致且来源启用时建立 Scheduler，否则拒绝创建。
      */
     private RedisJobScheduler create(String sourceId) {
         // qualifier 是强路由合同: 只接受登记表里的真实结果。任何兜底代理都会让 Scheduler 对外报告一个
@@ -279,6 +301,11 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
             throw new IllegalStateException("unknown RedisJob qualifier: " + sourceId
                     + "; registered=" + registered()
                     + "; RedisJob refuses to fall back to " + RedisProxy.PRIMARY);
+        }
+        // 在读取逐源覆盖项之前确认代理归属，避免以一个来源的参数在另一个来源上调度。
+        String actual = sourceId(proxy.getQualifier());
+        if (!sourceId.equals(actual)) {
+            throw new IllegalStateException("RedisJob source mismatch: requested=" + sourceId + "; actual=" + actual);
         }
         RedisJobProperties properties = resolveProperties(sourceId);
         // 逐源显式关闭的数据源不得建立 Scheduler: 配置写了关闭却照常调度, 运维就失去了单独停用一个数据源的手段
