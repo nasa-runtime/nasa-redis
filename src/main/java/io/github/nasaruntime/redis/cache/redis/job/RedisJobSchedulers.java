@@ -3,9 +3,6 @@ package io.github.nasaruntime.redis.cache.redis.job;
 import io.github.nasaruntime.redis.cache.redis.RedisProxy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
-import org.springframework.boot.context.properties.bind.Bindable;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.core.env.Environment;
 
@@ -37,9 +34,6 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
 
     private static final AtomicReference<RedisJobSchedulers> ACTIVE = new AtomicReference<>();
-    private static final String ROOT_PREFIX = "nasa.redis.job";
-    private static final String SOURCE_PREFIX = ROOT_PREFIX + ".sources.";
-    private static final String BEAN_SUFFIX = "RedisProxy";
 
     private final Environment environment;
     private final RedisJobProperties root;
@@ -152,29 +146,15 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
         if (RedisProxy.PRIMARY.equalsIgnoreCase(value) || "redisProxy".equalsIgnoreCase(value)) {
             return RedisProxy.PRIMARY;
         }
-        if (hasBeanSuffix(value)) {
-            value = value.substring(0, value.length() - BEAN_SUFFIX.length());
+        if (RedisJobNames.hasBeanSuffix(value)) {
+            value = value.substring(0, value.length() - RedisJobNames.BEAN_SUFFIX.length());
             // 只接受一层具名 Bean 后缀。剩余名称若仍可被代理再次解释，就会为同一来源分配另一条路由。
-            if (hasBeanSuffix(value) || RedisProxy.PRIMARY.equalsIgnoreCase(value) || !value.equals(value.trim())) {
+            if (RedisJobNames.hasBeanSuffix(value) || RedisProxy.PRIMARY.equalsIgnoreCase(value)
+                    || !value.equals(value.trim())) {
                 throw new IllegalArgumentException("ambiguous RedisJob qualifier: " + qualifier);
             }
         }
-        // 冒号分隔来源和命名空间，不能让一个来源占用另一来源的键前缀。
-        if (value.indexOf(':') >= 0) {
-            throw new IllegalArgumentException("RedisJob qualifier must not contain ':'");
-        }
-        return RedisJobNames.requireName(value, "qualifier");
-    }
-
-    /**
-     * 业务作用：按代理登记规则识别 Bean 后缀，保留具名来源本身的大小写。
-     *
-     * <p>参数说明：
-     * @param value 待识别的来源名称或剥离一层后缀后的名称
-     * @return 名称以 RedisProxy 结尾时返回 true，忽略后缀的大小写。
-     */
-    private static boolean hasBeanSuffix(String value) {
-        return value.regionMatches(true, value.length() - BEAN_SUFFIX.length(), BEAN_SUFFIX, 0, BEAN_SUFFIX.length());
+        return RedisJobNames.requireSourceId(value);
     }
 
     /**
@@ -337,19 +317,16 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
      * <p>只覆盖配置中显式出现的键，避免逐源配置对象里未填写的字段以类型默认值把根级设置覆盖掉。
      * {@code sources.<id>} 只是覆盖入口，不是启用该数据源的前置条件。
      *
-     * @param sourceId 归一后的数据源 id
-     * @return 该数据源使用的参数；source id 由实际选中的 RedisProxy 冻结，不从参数对象读取。
+     * <p>参数说明：
+     * @param sourceId 已与实际代理核对的规范来源标识
+     * @return 只叠加归属明确的逐源参数，配置别名有歧义时拒绝创建运行时。
      */
     private RedisJobProperties resolveProperties(String sourceId) {
-        Binder binder = Binder.get(environment);
         RedisJobProperties properties = copyProperties(root);
         // 根 Bean 可能经过应用自己的绑定转换或启动期加工；构造快照才是逐源默认合同，不能绕过它从环境重新绑定。
         // 每个 Scheduler 使用嵌套分组也相互隔离的副本，逐源绑定不会污染其它数据源或根 Bean。
-        // 数据源名允许驼峰（userCenter），而配置属性名只接受规范形式；必须 adapt 后再定位，
-        // 否则驼峰数据源在建立 Scheduler 时就会因属性名非法而中止启动。
-        // adapt 产出的规范名与配置里写成 user-center、userCenter、USER_CENTER 的键都能匹配。
-        binder.bind(ConfigurationPropertyName.adapt(SOURCE_PREFIX + sourceId, '.'),
-                Bindable.ofInstance(properties));
+        // 来源标识必须先与登记表精确对账，不能让属性名的宽松匹配合并两个来源的关闭或布局配置。
+        RedisJobSourceOverrides.bind(environment, sourceId, properties);
         return properties;
     }
 

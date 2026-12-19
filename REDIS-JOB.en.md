@@ -361,6 +361,9 @@ or namespace, even if another source provides a same-name Worker.
 the same corresponding source, but external IDs omit the Spring Bean suffix.
 
 Java accepts a single case-insensitive `RedisProxy` suffix and preserves the case of named sources.
+Source input is limited to 1,024 bytes and the canonical ID to 128 ASCII characters. Pass a canonical ID
+to `RedisJobKeyspace`. Case variants of `primary`, any name ending in `RedisProxy` regardless of suffix case,
+and Rust's registration alias `default` cannot serve as independent IDs.
 The default Bean is `redisProxy`. Use canonical IDs such as `primary` and `archive` in per-source settings
 and in Go and Rust calls. Pass the original name without applying `trim()`. Only ordinary ASCII spaces
 may surround a source name. Proxy registration and lookup, scheduler selection and keyspace construction
@@ -546,15 +549,27 @@ nasa:
 
 Overrides are not required to enable a source. Only an annotation or static source reference creates its Scheduler.
 The selected Proxy freezes its source ID for keyspace and context; overrides cannot relabel it.
-Camel-case sources accept equivalent relaxed keys: `userCenter`, `user-center`, and `USER_CENTER`.
+Per-source keys match registered IDs exactly first, preserving case, hyphens, underscores and dots.
+With both `east-1` and `east1` registered, disabling one leaves the other enabled. This also applies to
+`orders` and `Orders`. Spring still binds property fields and preserves configuration layer precedence.
+Within one layer an exact ID takes priority over an alias.
+
+If only one registered source matches, `userCenter` can also be configured as `user-center` or `USER_CENTER`.
+An alias that matches multiple sources without an exact match prevents those sources from starting.
+The same applies to ambiguous values from configuration layers that cannot enumerate their original keys.
+Use exact IDs in a configuration file that preserves their spelling.
 
 ```yaml
 nasa:
   redis:
     job:
       sources:
-        user-center:          # 与 userCenter、USER_CENTER 等价
+        userCenter:
           namespace: user-center-settle
+        east-1:
+          enabled: false
+        east1:
+          namespace: east1-settle
 ```
 
 ## Lifecycle and operations

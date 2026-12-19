@@ -482,10 +482,11 @@ Spring Bean 后缀的名字，其它语言才能按同一 id 对账。
 
 Java 只接受一层 `RedisProxy` 后缀，后缀忽略大小写，具名来源本身区分大小写。默认来源的 Bean 名为
 `redisProxy`。在逐源配置、Go 和 Rust 调用中使用 `primary`、`archive` 这样的规范名称。
-来源名仅允许在两端添加普通 ASCII 空格。代理登记和查找、调度器及键空间都拒绝任何位置的控制字符，
+来源原文最多 1,024 字节，规范名最多 128 个 ASCII 字符，仅允许在两端添加普通 ASCII 空格。代理登记和查找、调度器及键空间都拒绝任何位置的控制字符，
 包括制表符、换行、NUL 和 DEL。请传入原始名称，避免提前调用 `trim()` 改变来源身份。
 Java 会在查询调度器前拒绝 `primaryRedisProxy`、`archiveRedisProxyRedisProxy` 和 `archive RedisProxy`
 等歧义写法。代理未登记或实际归属不符时不会建立调度器，也不会回退到默认源。
+直接构造 `RedisJobKeyspace` 时传入规范名。除 `primary` 本身外，其大小写变体、以 `RedisProxy` 结尾的名称（忽略后缀大小写）以及 Rust 登记别名 `default` 都不能用作独立来源。
 
 ### 稳定标识
 
@@ -699,16 +700,24 @@ nasa:
 `RedisJobSchedulers.scheduler(id)` 实际引用哪个数据源，才为它建立 Scheduler；未配置覆盖项时整套参数取
 根级默认值。source id 由实际选中的 RedisProxy 冻结，同时决定键空间与上下文回报，不能由逐源参数改写。
 
-数据源名支持驼峰。`@RedisJob(qualifier = "userCenter")` 对应的覆盖节点可以写成 `user-center`、
-`userCenter` 或 `USER_CENTER`，三种写法等价：
+配置中的来源名优先按登记表中的原始大小写、连字符、下划线和点精确匹配。例如同时登记 `east-1` 与 `east1`、
+`orders` 与 `Orders` 时，可分别设置四个来源。来源匹配后，属性字段仍按 Spring 规则绑定。不同配置层保留原优先级，同层精确来源名优先于兼容别名。
+
+只有一个登记来源匹配时，`@RedisJob(qualifier = "userCenter")` 对应的覆盖节点仍可写成 `user-center`、
+`userCenter` 或 `USER_CENTER`。未精确命中的别名如果同时匹配多个来源，相关来源会拒绝启动。无法枚举原始键的配置层若返回有歧义的覆盖值，也会拒绝启动。
+此时请用能保留来源拼写的配置文件，逐个写明完整来源名。
 
 ```yaml
 nasa:
   redis:
     job:
       sources:
-        user-center:          # 与 userCenter、USER_CENTER 等价
+        userCenter:
           namespace: user-center-settle
+        east-1:
+          enabled: false
+        east1:
+          namespace: east1-settle
 ```
 
 ## 生命周期与运维

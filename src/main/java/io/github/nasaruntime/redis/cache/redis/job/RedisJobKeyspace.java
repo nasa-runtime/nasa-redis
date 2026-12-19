@@ -40,20 +40,15 @@ public final class RedisJobKeyspace {
      * <p>返回：冻结合法来源与命名空间的键前缀。名称或分区数量非法时拒绝构造。
      *
      * <p>参数说明：
-     * @param qualifier         语言无关的 source id，仅允许外侧普通空格
+     * @param qualifier         三端共享的规范来源标识，禁止本地别名，仅允许外侧普通空格
      * @param namespace         调度命名空间
      * @param shardCount        调度分片数
      * @param fanoutBucketCount Fanout 桶数
      */
     public RedisJobKeyspace(String qualifier, String namespace, int shardCount, int fanoutBucketCount) {
-        this.qualifier = RedisJobNames.requireName(RedisJobNames.trimQualifier(qualifier), "qualifier");
+        this.qualifier = RedisJobNames.requireSourceId(RedisJobNames.trimQualifier(qualifier));
         this.namespace = RedisJobNames.requireName(namespace, "namespace");
-        // qualifier 内禁止分隔符, 否则 (a:b, c) 与 (a, b:c) 会拼出同一个 scope, 两套 Scheduler 的定义、
-        // Run、注册表和 Fanout 全部重合, (qualifier, namespace, jobName) 的唯一身份就不成立。
-        // 只约束 qualifier 即可让第一个冒号成为无歧义的分界点, namespace 仍可自由使用冒号分层。
-        if (this.qualifier.indexOf(':') >= 0) {
-            throw new IllegalArgumentException("RedisJob qualifier must not contain ':' : " + this.qualifier);
-        }
+        // 来源校验已排除冒号，第一个冒号唯一划分来源边界，命名空间仍可用冒号分层。
         String scope = this.qualifier + ":" + this.namespace;
         if (shardCount <= 0) {
             throw new IllegalArgumentException("shardCount must be greater than zero");

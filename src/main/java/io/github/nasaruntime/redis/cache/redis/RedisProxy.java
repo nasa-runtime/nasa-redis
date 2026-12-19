@@ -143,13 +143,13 @@ public class RedisProxy extends OPS implements Initialization, DisposableBean, S
      *
      * <p>参数说明：
      * @param qualifier 原始实例名
-     * @return 用于登记和查询的实例名。空名称或包含控制字符时拒绝。
+     * @return 用于登记和查询的实例名。空名称、原文超过 1024 个字符或含控制字符时拒绝。
      */
     static String qualifierFormat(String qualifier) {
         Objects.requireNonNull(qualifier, "qualifier must not be null");
         // 通过代理直接构造调度器时，后续只能看到归一后的名称，控制字符必须在代理登记和查询前拒绝。
-        if (qualifier.chars().anyMatch(Character::isISOControl)) {
-            throw new IllegalArgumentException("qualifier must not contain control characters");
+        if (qualifier.length() > 1024 || qualifier.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("qualifier must not exceed 1024 characters or contain control characters");
         }
         qualifier = qualifier.trim();
         if (qualifier.isEmpty()) {
