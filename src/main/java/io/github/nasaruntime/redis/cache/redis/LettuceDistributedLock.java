@@ -65,19 +65,7 @@ public class LettuceDistributedLock implements DistributedLock {
      * 返回: nil = 加锁成功, 否则返回锁剩余 TTL (ms)
      * </pre>
      */
-    private static final String LOCK_LUA = """
-            if redis.call('exists', KEYS[1]) == 0 then
-                redis.call('hincrby', KEYS[1], ARGV[2], 1)
-                redis.call('pexpire', KEYS[1], ARGV[1])
-                return nil
-            end
-            if redis.call('hexists', KEYS[1], ARGV[2]) == 1 then
-                redis.call('hincrby', KEYS[1], ARGV[2], 1)
-                redis.call('pexpire', KEYS[1], ARGV[1])
-                return nil
-            end
-            return redis.call('pttl', KEYS[1])
-            """;
+    private static final String LOCK_LUA = SharedLua.read("lock.lua");
 
     /**
      * 解锁 Lua: 校验持有者 → 重入计数减一 → 归零则删锁。
@@ -88,18 +76,7 @@ public class LettuceDistributedLock implements DistributedLock {
      * 返回: nil = 非自己的锁, 0 = 重入减一(仍持有), 1 = 完全释放(锁已删)
      * </pre>
      */
-    private static final String UNLOCK_LUA = """
-            if redis.call('hexists', KEYS[1], ARGV[2]) == 0 then
-                return nil
-            end
-            local count = redis.call('hincrby', KEYS[1], ARGV[2], -1)
-            if count > 0 then
-                redis.call('pexpire', KEYS[1], ARGV[1])
-                return 0
-            end
-            redis.call('del', KEYS[1])
-            return 1
-            """;
+    private static final String UNLOCK_LUA = SharedLua.read("unlock.lua");
 
     /**
      * 续期 Lua: 仅当自己持有锁时刷新 TTL, 看门狗定时调用。
@@ -110,13 +87,7 @@ public class LettuceDistributedLock implements DistributedLock {
      * 返回: 1 = 续期成功, 0 = 锁已不在(被释放或过期)
      * </pre>
      */
-    private static final String RENEW_LUA = """
-            if redis.call('hexists', KEYS[1], ARGV[2]) == 1 then
-                redis.call('pexpire', KEYS[1], ARGV[1])
-                return 1
-            end
-            return 0
-            """;
+    private static final String RENEW_LUA = SharedLua.read("renew.lua");
 
     /**
      * 持有检测 Lua: 只读, 不动 TTL, 不动重入计数。
@@ -129,12 +100,7 @@ public class LettuceDistributedLock implements DistributedLock {
      * 返回: 1 = 仍持有, 0 = 已不在
      * </pre>
      */
-    private static final String HOLDS_LUA = """
-            if redis.call('hexists', KEYS[1], ARGV[1]) == 1 then
-                return 1
-            end
-            return 0
-            """;
+    private static final String HOLDS_LUA = SharedLua.read("holds.lua");
 
     static final Map<RedisProxy, LettuceDistributedLock> CACHE = new ConcurrentHashMap<>();
 

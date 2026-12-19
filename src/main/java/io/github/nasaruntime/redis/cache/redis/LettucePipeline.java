@@ -8944,7 +8944,7 @@ public abstract class LettucePipeline {
             byte[] delFilter = rs.idDelFilter(entity).getBytes(StandardCharsets.UTF_8);
             byte[] json = rs.jsonBytes(entity);
             this.evalAsyncBytes(JsonArrayLuaScripts.REPLACE_OR_APPEND_BYTES, new byte[][]{key},
-                    new byte[][]{delFilter, json});
+                    new byte[][]{delFilter, json, new byte[0]});
         }
 
         /**
@@ -8966,7 +8966,7 @@ public abstract class LettucePipeline {
             byte[] delFilter = rs.idDelFilter(entity).getBytes(StandardCharsets.UTF_8);
             byte[] json = rs.jsonBytes(entity);
             this.evalSyncBytes(JsonArrayLuaScripts.REPLACE_OR_APPEND_BYTES, new byte[][]{key},
-                    new byte[][]{delFilter, json});
+                    new byte[][]{delFilter, json, new byte[0]});
         }
 
         // ---- 通用 evalsha / eval byte[] 入口 (供 RediSearch / 业务自定义 LUA 用) ----
@@ -9631,9 +9631,12 @@ public abstract class LettucePipeline {
                 case OP_HDECR_BY_AND_DEL -> {
                     byte[] luaScript = RedisProxy.hDecrByAndDelScriptBytes();
                     byte[][] ks = {a1};
-                    byte[][] as = {(byte[]) a2, keySerializer.serialize(String.valueOf(l))};
-                    // 用 OBJECT 而非 VALUE: hDecrBy 后判 0 then del 的 Lua 返回 Integer (decrement 后余值),
-                    // VALUE 模式无法承载脚本返回的 Integer；OBJECT 与该 Lua 的返回形态一致。
+                    // 原子扣减只要求确认，避免整数输出通道接收十进制余额文本。
+                    byte[][] as = {
+                            (byte[]) a2,
+                            keySerializer.serialize(String.valueOf(l)),
+                            keySerializer.serialize("ACK")
+                    };
                     yield c.eval(luaScript, ScriptOutputType.OBJECT, ks, as);
                 }
                 // -- set --

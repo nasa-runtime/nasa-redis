@@ -147,10 +147,11 @@ public final class RedisJobIdentifiers {
     /**
      * 业务作用：生成完整 SHA-256 协议摘要。
      *
+     * 参数说明：
      * @param fields 按协议顺序排列的字段
      * @return 64 位小写十六进制摘要。
      */
-    private static String digest256(String... fields) {
+    static String digest256(String... fields) {
         return HEX.formatHex(digest(fields));
     }
 

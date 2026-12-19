@@ -610,6 +610,7 @@ final class RedisJobFanoutMonitor {
     /**
      * 业务作用：按根清理游标精确删除到期 shard 与 inbox 消息，根记录始终最后删除。
      *
+     * <p>参数说明：
      * @param bucket Fanout 桶
      * @param scan   本轮到期成员与下一最小 score
      * @return 原扫描结果。
@@ -634,8 +635,9 @@ final class RedisJobFanoutMonitor {
                 scriptKeys[6 + index * 2] = keys.fanoutShard(root.fanoutId(), seq);
                 scriptKeys[7 + index * 2] = keys.fanoutInbox(root.fanoutId(), target);
             }
+            // 分片键属于读根时的游标；桶须复验同一页才可删除并推进。
             scripts.list(RedisJobScript.FANOUT_CLEANUP, scriptKeys,
-                    root.fanoutId(), count, INBOX_GROUP);
+                    root.fanoutId(), count, INBOX_GROUP, root.cleanupCursor());
         }
         return scan;
     }

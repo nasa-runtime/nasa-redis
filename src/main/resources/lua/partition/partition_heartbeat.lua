@@ -1,0 +1,5 @@
+local now = redis.call('time')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+redis.call('zadd', KEYS[1], now_ms + tonumber(ARGV[1]), ARGV[2])
+redis.call('zremrangebyscore', KEYS[1], '-inf', now_ms)
+return redis.call('zcard', KEYS[1])

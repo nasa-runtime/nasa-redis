@@ -47,6 +47,10 @@ RedisJob 默认使用 Redis 7+ 的 Sharded Pub/Sub；选择
 
 三端连接相同 Redis，使用来源 `primary`、命名空间 `billing`、手工任务 `wallet-sweep` 和同名 JSON schema。在去重记录有效期内，用原参数重试请求 `settle-42` 会得到同一个 Run ID。
 
+三端可同时运行同一普通任务。首次提交方写入 Run，符合合同的执行器竞争领取。Cron、固定频率、固定延迟和手工触发共用这套执行权规则。处理器在业务写入前检查当前租约，下游按业务键去重并校验令牌。进程退出后可能再次交付，首次载荷和 Run ID 保持不变。
+
+多个 Redis 数据源可共用任务名，各自维护去重记录、调度和执行权。三端通过相同的数据源标识路由。Go、Rust 和 Java 可在同一批次中分别执行分片，取消和回收由兼容的协调器统一负责。
+
 | 端 | 提交手工任务 | Hash 字段减零 |
 | --- | --- | --- |
 | Java | `scheduler.triggerJson("wallet-sweep", "settle-42", params)` | `proxy.hDecrByIdempotent(key, field, 0L, nonce)` |
@@ -830,7 +834,7 @@ try {
 
 ## Lua 脚本
 
-`src/main/resources/lua/` 下包含雪花 ID、Stream 清理、Hash 原子自减和 nonce 幂等计数脚本；
+`src/main/resources/lua/` 下包含分布式锁、雪花 ID、Stream 清理、Hash 原子自减、JSON 数组和 nonce 幂等计数脚本。
 `src/main/resources/lua/job/` 下包含 RedisJob 的调度、领取、租约、
 Fanout、回收和对账脚本。它们随主 JAR 发布。RedisJob 脚本通过独立连接直发，不进入业务 Pipeline；
 同一脚本的全部键共享 hash tag，确保 Redis Cluster 下不会跨 slot。

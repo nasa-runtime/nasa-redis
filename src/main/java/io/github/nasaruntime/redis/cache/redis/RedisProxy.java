@@ -2869,8 +2869,7 @@ public class RedisProxy extends OPS implements Initialization, DisposableBean, S
     }
 
     static volatile byte[] HASH_HDECRIBY_DEL_BYTE;
-    private static final String LPOP_ALL_SCRIPT =
-            "local values = redis.call('LRANGE', KEYS[1], 0, -1); redis.call('DEL', KEYS[1]); return values";
+    private static final String LPOP_ALL_SCRIPT = SharedLua.read("lpop_all.lua");
     private static final Lock hDecrByAndDelLock = new ReentrantLock();
 
     /**
@@ -2927,19 +2926,20 @@ public class RedisProxy extends OPS implements Initialization, DisposableBean, S
     }
 
     /**
-     * 业务作用：执行自减并在减到零时删除字段的脚本。
-     * 自减与删除必须在服务端原子完成——分两步会在两者之间留出窗口，使字段被并发写回而残留一个零值。
-     *
-     * @param key 缓存键
-     * @param as  脚本参数
-     * 返回: 无返回值。
+     * 业务作用：在同一次扣减中删除非正余值，直连和管线均请求整数确认。
+     * 参数说明：
+     * - key：业务哈希键。
+     * - fields：字段及可选十进制扣减量。
+     * 返回：无返回值，命令失败时由调用链传播异常。
      */
-    private void hDecrByAndDelEval(String key, byte[][] as) {
+    private void hDecrByAndDelEval(String key, byte[][] fields) {
         byte[] s = hDecrByAndDelScriptBytes();
         byte[][] ks = {keySerializer.serialize(key)};
-        // 脚本固定返回自减后的余值(整数), 必须按整数解析响应:
-        // 交给 ReturnType.fromJavaType(Object.class) 会落到 VALUE, 而 VALUE 对应的 ValueOutput 不接受整数响应,
-        // 解析阶段直接抛 UnsupportedOperationException, 本方法在批次直通路径上会必然失败。
+        byte[][] as = {
+                fields[0],
+                fields.length == 1 ? keySerializer.serialize("1") : fields[1],
+                keySerializer.serialize("ACK")
+        };
         ReturnType returnType = ReturnType.INTEGER;
         if (isLower()) {
             byte[][] kas = new byte[ks.length + as.length][];

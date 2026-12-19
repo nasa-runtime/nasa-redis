@@ -133,21 +133,28 @@ final class RedisJobRepository {
      *
      * <p>共享索引用 ZSCAN 游标跨轮接力（游标持久在任务 HASH），单轮每索引至多 8 次迭代、
      * 终态化总量受单批上限约束；未到期租约按"允许当前 attempt 完成"保留并阻止归零判定。
-     * 到期的在飞 Fanout 根以三元组返回 Java 驱动跨 slot 取消，取消与普通根回填完成前
+     * 到期的在飞 Fanout 根携带定位和原创建材料返回 Java 驱动跨 slot 取消，取消与普通根回填完成前
      * 保留 waiting 与 reaping 门禁。reaping 标记由脚本在四类存量全部归零后自行撤销。
      *
+     * 参数说明：
      * @param shard 调度分片
      * @return 收敛推进结果；分片无待收敛任务时 active 为假。
      */
     ReapResult reapDeleted(int shard) {
         List<Object> result = scripts.list(RedisJobScript.JOB_REAP,
                 new String[]{keys.reaping(shard), keys.visible(shard), keys.leases(shard), keys.completion(shard)},
-                properties.getScanBatchSize(), properties.getRunRetentionMs(), keys.shardKeyPrefix(shard));
+                properties.getScanBatchSize(), properties.getRunRetentionMs(), keys.shardKeyPrefix(shard), "ABSENCE_PROOF");
         String jobName = text(result, 0);
         List<FanoutReapRequest> fanoutRequests = new ArrayList<>();
-        for (int index = 3; index + 2 < result.size(); index += 3) {
+        if (result.size() < 3 || (result.size() - 3) % 8 != 0) {
+            throw new IllegalStateException("删除收敛缺少完整的普通尝试身份");
+        }
+        for (int index = 3; index < result.size(); index += 8) {
+            String intent = RedisJobIdentifiers.digest256(keys.qualifier(), keys.namespace(), text(result, index + 1),
+                    text(result, index), jobName, text(result, index + 2), text(result, index + 3),
+                    text(result, index + 4), text(result, index + 5), text(result, index + 6), text(result, index + 7));
             fanoutRequests.add(new FanoutReapRequest(jobName, text(result, index), text(result, index + 1),
-                    integer(result, index + 2)));
+                    integer(result, index + 2), intent));
         }
         return new ReapResult(number(result, 1), number(result, 2) == 1L, List.copyOf(fanoutRequests));
     }
@@ -169,8 +176,9 @@ final class RedisJobRepository {
      * @param runId      普通根 Run 标识
      * @param fanoutId   Fanout 桶内根标识
      * @param rootAttempt 转移完成权的根 attempt
+     * @param absenceIntent 原普通创建尝试的摘要，只有完整永久屏障匹配时才可按缺桶收尾
      */
-    record FanoutReapRequest(String jobName, String runId, String fanoutId, int rootAttempt) {
+    record FanoutReapRequest(String jobName, String runId, String fanoutId, int rootAttempt, String absenceIntent) {
     }
 
     /**
@@ -531,23 +539,155 @@ final class RedisJobRepository {
     }
 
     /**
-     * 业务作用：在 Fanout 根从未建立或未提交时收敛已到创建截止点的普通根 Run。
+     * 业务作用：为到期的普通根 Run 复验同次桶的提交或缺席，已提交时交接子任务等待，缺席时才提交创建超时。
      *
+     * 参数说明：
      * @param definition 根任务定义
      * @param runId      普通根 Run 标识
-     * @return 完成状态码和新状态。
+     * @return 桶已提交时交接为 WAITING_CHILDREN，确认超时时返回 OK 和 FAILED。阶段变化或删除覆盖原修订时返回 STATE_MISMATCH 并保留等待责任，尚未到期时返回 NOT_DUE。
      */
     FinishResult failWaitingCreation(RedisJobDefinition definition, String runId) {
         JobKeys jobKeys = jobKeys(definition);
         int shard = jobKeys.shard();
-        List<Object> response = scripts.list(RedisJobScript.FAIL_WAITING_CREATION,
-                new String[]{keys.run(shard, runId), keys.waiting(shard), keys.running(shard),
-                        keys.visible(shard), jobKeys.waitq(), keys.completion(shard)},
-                runId, definition.name(), properties.getRunRetentionMs(), properties.getVisibilityTimeoutMs(),
-                keys.shardKeyPrefix(shard));
-        long wakeDelayMs = signedNumber(response, 3, -1L);
-        signalVisible(shard, response, 3);
-        return new FinishResult(text(response, 0), text(response, 1), wakeDelayMs);
+        String name = definition.name();
+        String[] ordinary = {
+                keys.run(shard, runId),
+                keys.waiting(shard),
+                keys.running(shard),
+                keys.visible(shard),
+                jobKeys.waitq(),
+                keys.completion(shard),
+                jobKeys.job()
+        };
+        List<Object> args = new ArrayList<>(List.of(runId, name, properties.getRunRetentionMs(),
+                properties.getVisibilityTimeoutMs(), keys.shardKeyPrefix(shard), "CHECK", keys.qualifier()));
+        List<Object> proof = scripts.list(RedisJobScript.FAIL_WAITING_CREATION, ordinary, args.toArray());
+        if (!"READY".equals(text(proof, 0))) {
+            return new FinishResult(text(proof, 0), text(proof, 1), -1L);
+        }
+        String fanout = text(proof, 1);
+        String attempt = text(proof, 2);
+        String snapshot = text(proof, 3);
+        String total = text(proof, 4);
+        String cutoff = text(proof, 5);
+        int count = Integer.parseInt(total);
+        int number = Integer.parseInt(attempt);
+        if (number <= 0 || !RedisJobIdentifiers.fanoutId(runId, number).equals(fanout)
+                || count <= 0 || count > properties.getFanoutMaxMembers()) {
+            return new FinishResult("STATE_MISMATCH", "", -1L);
+        }
+        String intent = RedisJobIdentifiers.digest256(keys.qualifier(), keys.namespace(), fanout, runId,
+                name, attempt, snapshot, total, cutoff, text(proof, 6), text(proof, 7));
+        String[] bucket = timeoutBucketKeys(fanout, count);
+        List<Object> check = new ArrayList<>(List.of(fanout, runId, attempt, name, shard, keys.qualifier(), total,
+                cutoff, snapshot, intent, text(proof, 8), properties.getClockDriftAllowanceMs(), 30000, "CHECK_CREATION"));
+        // 普通槽与桶分属不同分片；先保护真正缺席的桶，已提交的同次尝试交给原有普通等待入口。
+        List<Object> guard = scripts.list(RedisJobScript.SEAL_ABSENT_CREATION, bucket, check.toArray());
+        String status = text(guard, 0);
+        if ("COMMITTED".equals(status)) {
+            List<Object> result = scripts.list(RedisJobScript.FINISH_FANOUT_ROOT, java.util.Arrays.copyOf(ordinary, 6),
+                    runId, fanout, number, "COMMITTED", "", properties.getFanoutMaxWaitMs(), "", name,
+                    properties.getRunRetentionMs(), properties.getVisibilityTimeoutMs(), keys.shardKeyPrefix(shard));
+            return new FinishResult(text(result, 0), text(result, 1), signedNumber(result, 3, -1L));
+        }
+        if (!"OK".equals(status) && !"ADOPTED".equals(status)) {
+            return new FinishResult("STATE_MISMATCH", "", -1L);
+        }
+        String protectedAt = text(guard, 1);
+        String payload = String.join("\n", runId, name, attempt, total, cutoff, snapshot, intent, protectedAt);
+        String member = RedisJobIdentifiers.digest256(keys.qualifier(), keys.namespace(), Integer.toString(shard), payload) + "\n" + payload;
+        String outbox = timeoutOutbox(shard, count);
+        String[] finishKeys = java.util.Arrays.copyOf(ordinary, 8);
+        finishKeys[7] = outbox;
+        args.set(5, "FINISH");
+        args.addAll(proof.subList(1, 8));
+        args.add(member);
+        // 普通完成与凭据同时持久化。桶侧确认同一屏障后才撤销凭据，回执丢失仍可接续。
+        List<Object> response = scripts.list(RedisJobScript.FAIL_WAITING_CREATION, finishKeys, args.toArray());
+        if ("OK".equals(text(response, 0))) {
+            signalVisible(shard, response, 3);
+            publishTimeoutReceipt(shard, text(response, 2), member);
+        }
+        return new FinishResult(text(response, 0), text(response, 1), signedNumber(response, 3, -1L));
+    }
+
+    /**
+     * 业务作用：按成员规模定位原普通分片的公布队列，原生大范围与共同布局分别分页。
+     * 参数说明：
+     * @param shard 原任务所在分片
+     * @param count 冻结的成员总数
+     * @return 对应规模的同槽队列键。
+     */
+    private String timeoutOutbox(int shard, int count) {
+        return keys.waiting(shard) + (count > 1024 ? ":native-timeout-publications" : ":timeout-publications");
+    }
+
+    /**
+     * 业务作用：枚举缺席裁决必须同时核验的物理分片和控制索引。
+     * 参数说明：
+     * @param fanout 原尝试的 Fanout 标识
+     * @param count 已核验的分片总数
+     * @return 可在同一桶槽原子验证的完整键序列。
+     */
+    private String[] timeoutBucketKeys(String fanout, int count) {
+        List<String> physical = new ArrayList<>(List.of(keys.fanoutRoot(fanout), keys.fanoutRoots(fanout),
+                keys.fanoutGc(fanout), keys.fanoutReceipts(fanout), keys.fanoutReady(fanout), keys.fanoutLeases(fanout)));
+        for (int seq = 0; seq < count; seq++) {
+            physical.add(keys.fanoutShard(fanout, seq));
+        }
+        return physical.toArray(String[]::new);
+    }
+
+    /**
+     * 业务作用：从普通槽保留的凭据恢复已确定的超时，即便原运行或事件已到期。
+     * 参数说明：
+     * @param shard 当前等待维护的普通分片
+     * 返回：只有本页全部确认才结束，异常时保留未确认的成员。
+     */
+    void replayWaitingPublications(int shard) {
+        List<Object> page = scripts.list(RedisJobScript.FAIL_WAITING_CREATION,
+                new String[]{timeoutOutbox(shard, 1), timeoutOutbox(shard, 1025)}, "PENDING_TIMEOUT");
+        if (page.isEmpty() || page.size() > 17) {
+            throw new IllegalStateException("普通公布页缺少时刻或超出上限");
+        }
+        String observed = text(page, 0);
+        for (int i = 1; i < page.size(); i++) {
+            publishTimeoutReceipt(shard, observed, text(page, i));
+        }
+    }
+
+    /**
+     * 业务作用：核验已完成的普通超时并公布给原桶，回执不明时保留重试责任。
+     * 参数说明：
+     * @param shard 凭据所在的普通分片
+     * @param observed 普通槽的本次读取或提交时刻
+     * @param member 绑定来源、分片和原尝试的队列成员
+     * 返回：桶已采用同一保护后才撤销原凭据。
+     */
+    private void publishTimeoutReceipt(int shard, String observed, String member) {
+        String[] parts = member.split("\n", 2);
+        if (parts.length != 2 || !RedisJobIdentifiers.digest256(keys.qualifier(), keys.namespace(),
+                Integer.toString(shard), parts[1]).equals(parts[0])) {
+            throw new IllegalStateException("普通公布凭据与分片不匹配");
+        }
+        String[] fields = parts[1].split("\n", -1);
+        if (fields.length != 8 || keys.scheduleShard(fields[1]) != shard) {
+            throw new IllegalStateException("普通公布坐标不完整");
+        }
+        int attempt = Integer.parseInt(fields[2]);
+        int count = Integer.parseInt(fields[3]);
+        if (attempt <= 0 || count <= 0 || count > properties.getFanoutMaxMembers()) {
+            throw new IllegalStateException("普通公布坐标超界");
+        }
+        String fanout = RedisJobIdentifiers.fanoutId(fields[0], attempt);
+        // 首次保护及全体物理坐标由原桶复验，只有确定回执才可移除普通槽凭据。
+        List<Object> published = scripts.list(RedisJobScript.SEAL_ABSENT_CREATION, timeoutBucketKeys(fanout, count),
+                fanout, fields[0], fields[2], fields[1], shard, keys.qualifier(), fields[3], fields[4], fields[5],
+                fields[6], observed, properties.getClockDriftAllowanceMs(), 30000, "NATIVE_CONFIRMED_TIMEOUT", fields[7]);
+        if (!"ADOPTED".equals(text(published, 0))) {
+            throw new IllegalStateException("桶未确认原创建超时，保留普通公布凭据");
+        }
+        scripts.list(RedisJobScript.FAIL_WAITING_CREATION, new String[]{timeoutOutbox(shard, count)}, "ACK_TIMEOUT", member);
     }
 
     /**

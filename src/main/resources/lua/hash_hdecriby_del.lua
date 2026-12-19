@@ -1,20 +1,27 @@
--- 业务作用：原子扣减 Hash 字段，并在结果不大于 0 时删除该字段，避免零值或负值长期占用空间。
--- KEYS[1] Hash 键；ARGV[1] Hash field；ARGV[2] 扣减数量，缺省为 1。
--- 返回：扣减后的整数；字段被删除时仍返回删除前的计算结果。
 
--- Hash 键。
-local k = KEYS[1];
--- Hash field。
-local hk = ARGV[1];
--- 自减数量，默认1
-local delta = tonumber(ARGV[2]) or 1;
--- 自减，拿自减后的值
-local v = redis.call("hincrby", k, hk, -delta);
--- <= 0 时删除hk
-if v <= 0 then
-    redis.call("hdel", k, hk);
+local k = KEYS[1]
+local hk = ARGV[1]
+local delta = ARGV[2] or '1'
+local increment
+-- 调用入口已校验有符号范围；这里只改变文本符号，不让完整整数经过 Lua 浮点数。
+if delta == '0' then
+    increment = '0'
+elseif string.sub(delta, 1, 1) == '-' then
+    increment = string.sub(delta, 2)
+else
+    increment = '-' .. delta
 end
--- 必须 return 整数: 脚本若返回顶层 nil/bulk, Lettuce ObjectOutput (ScriptOutputType.OBJECT)
--- 会对构造器初始化的不可变 Collections.emptyList() 调 add(), 抛 UnsupportedOperationException.
--- 整数走 ObjectOutput.set(long) 会先建可变 ArrayList, 不崩; 调用方忽略此返回值.
-return v;
+-- 精确回读要求 HGET 权限；先执行只读检查，避免因缺少读取权限而在减量之后留下失败结果。
+redis.call('HGET', k, hk)
+-- HINCRBY 负责整数合法性和溢出裁决；忽略其 Lua 数字回包，从持久字段读取精确十进制结果。
+redis.call('HINCRBY', k, hk, increment)
+local value = redis.call('HGET', k, hk)
+if value == '0' or string.sub(value, 1, 1) == '-' then
+    -- 先保留余值再删除字段，使最后一个字段被删时仍能返回本次更新结果。
+    redis.call('HDEL', k, hk)
+end
+-- 仅要求操作确认的调用方使用整数回执，余额查询始终取得精确十进制文本。
+if ARGV[3] == 'ACK' then
+    return 1
+end
+return value

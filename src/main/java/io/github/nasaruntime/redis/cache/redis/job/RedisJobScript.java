@@ -38,6 +38,7 @@ enum RedisJobScript {
     FANOUT_SNAPSHOT("fanout_snapshot.lua"),
     PREPARE_FANOUT_ROOT("prepare_fanout_root.lua"),
     FINISH_FANOUT_ROOT("finish_fanout_root.lua"),
+    SEAL_ABSENT_CREATION("seal_absent_native_fanout_creation.lua"),
     FAIL_WAITING_CREATION("fail_waiting_creation.lua"),
     FANOUT_BEGIN("fanout_begin.lua"),
     FANOUT_ADD_SHARDS("fanout_add_shards.lua"),

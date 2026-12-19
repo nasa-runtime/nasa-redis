@@ -1,5 +1,6 @@
 package io.github.nasaruntime.redis.cache.redis.partition;
 
+import io.github.nasaruntime.redis.cache.redis.SharedLua;
 import io.github.nasaruntime.core.base.*;
 import io.github.nasaruntime.redis.cache.redis.*;
 import io.github.nasaruntime.redis.cache.redis.stream.BatchStreamListener;
@@ -188,87 +189,37 @@ public class RedisPartition {
     /**
      * 首个节点原子写入分区协议，后续节点只能读取并复验。
      */
-    private static final String PARTITION_CONTRACT_LUA = """
-            local current = redis.call('get', KEYS[1])
-            if not current then
-                redis.call('set', KEYS[1], ARGV[1])
-                return ARGV[1]
-            end
-            return current
-            """;
+    private static final String PARTITION_CONTRACT_LUA = SharedLua.read("partition/partition_contract.lua");
 
     /**
      * 只读取得已有组合同，使已经完成全命名空间证明的部署无需在每次启动时重复扫描。
      */
-    private static final String PARTITION_CONTRACT_READ_LUA = "return redis.call('get', KEYS[1])";
+    private static final String PARTITION_CONTRACT_READ_LUA = SharedLua.read("partition/partition_contract_read.lua");
 
     /**
      * 一次原子复验并登记同一 listener 或发布入口声明的全部 topic 路由，冲突时不写入任何 field。
      */
-    private static final String TOPIC_ROUTE_CONTRACT_LUA = """
-            for i = 1, #ARGV, 2 do
-                local current = redis.call('hget', KEYS[1], ARGV[i])
-                if current and current ~= ARGV[i + 1] then
-                    return {0, i, current}
-                end
-            end
-            for i = 1, #ARGV, 2 do
-                if redis.call('hexists', KEYS[1], ARGV[i]) == 0 then
-                    redis.call('hset', KEYS[1], ARGV[i], ARGV[i + 1])
-                end
-            end
-            return {1}
-            """;
+    private static final String TOPIC_ROUTE_CONTRACT_LUA = SharedLua.read("partition/topic_route_contract.lua");
 
     /**
      * 只读复验同一 listener 声明的全部 topic 路由，使已知冲突在代理独占 Runner 启动前返回。
      */
-    private static final String TOPIC_ROUTE_CONTRACT_PREFLIGHT_LUA = """
-            for i = 1, #ARGV, 2 do
-                local current = redis.call('hget', KEYS[1], ARGV[i])
-                if current and current ~= ARGV[i + 1] then
-                    return {0, i, current}
-                end
-            end
-            return {1}
-            """;
+    private static final String TOPIC_ROUTE_CONTRACT_PREFLIGHT_LUA = SharedLua.read("partition/topic_route_contract_preflight.lua");
 
     /**
      * 使用 Redis 服务端时钟续约并清理节点，消除不同主机墙上时钟偏差对公平份额的影响。
      */
-    private static final String PARTITION_HEARTBEAT_LUA = """
-            local now = redis.call('time')
-            local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-            redis.call('zadd', KEYS[1], now_ms + tonumber(ARGV[1]), ARGV[2])
-            redis.call('zremrangebyscore', KEYS[1], '-inf', now_ms)
-            return redis.call('zcard', KEYS[1])
-            """;
+    private static final String PARTITION_HEARTBEAT_LUA = SharedLua.read("partition/partition_heartbeat.lua");
 
     /**
      * 优雅下线必须在发布 offline 之前同步移除成员，接管节点才能立即计算出新的公平份额。
      */
-    private static final String PARTITION_UNREGISTER_LUA = "return redis.call('zrem', KEYS[1], ARGV[1])";
+    private static final String PARTITION_UNREGISTER_LUA = SharedLua.read("partition/partition_unregister.lua");
 
     /**
      * 业务作用：在一个 Redis 原子执行单元内复验 Claim holder、确认 PEL，并只删除本次实际确认的正文。
      */
-    private static final String HOLDER_FENCED_ACK_LUA = """
-            if redis.call('hexists', KEYS[1], ARGV[1]) == 0 then
-                return {-1}
-            end
-            local result = {1}
-            for i = 4, #ARGV do
-                local id = ARGV[i]
-                local acked = redis.call('xack', KEYS[2], ARGV[2], id)
-                if acked == 1 then
-                    if ARGV[3] == '1' then redis.call('xdel', KEYS[2], id) end
-                    result[#result + 1] = 1
-                else
-                    result[#result + 1] = 0
-                end
-            end
-            return result
-            """;
+    private static final String HOLDER_FENCED_ACK_LUA = SharedLua.read("partition/holder_fenced_ack.lua");
 
     /**
      * 业务作用：以两个独立字段表达消息路由身份，避免 topic 或 event 自身包含分隔符时映射到同一监听器。

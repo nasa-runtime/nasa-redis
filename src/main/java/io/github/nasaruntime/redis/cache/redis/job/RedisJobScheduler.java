@@ -719,8 +719,9 @@ public final class RedisJobScheduler implements SmartLifecycle, AutoCloseable {
         boolean missed = redisNow - expected > properties.getScheduleRttAllowanceMs();
         if (definition.scheduleType() == RedisJobScheduleType.FIXED_DELAY) {
             if (missed && definition.misfire() == RedisJobMisfire.DO_NOTHING) {
+                // 本拍已跳过，固定延迟从实际观测时刻重新起算，避免一次扫描压缩等待间隔。
                 return List.of(new RedisJobRepository.FireRequest(definition, expected,
-                        nextAfterNow(definition, expected, redisNow), true, true, true));
+                        definition.nextFireAt(redisNow), true, true, true));
             }
             return List.of(new RedisJobRepository.FireRequest(definition, expected, 0L, false, missed, false));
         }
@@ -859,10 +860,13 @@ public final class RedisJobScheduler implements SmartLifecycle, AutoCloseable {
     /**
      * 业务作用：对账 Fanout 创建 intent，并在根等待到期时先关闭桶内新执行入口。
      *
+     * <p>参数说明：
      * @param shard 普通调度分片
      * @return 本轮到期成员与下一最小 score。
      */
     private RedisJobRepository.DueScan scanWaiting(int shard) {
+        // 先兑现普通槽已经提交的超时，避免上一进程退出后等待出队使桶失去公布入口。
+        repository.replayWaitingPublications(shard);
         RedisJobRepository.DueScan waiting = repository.scanDue(keys.waiting(shard), properties.getScanBatchSize());
         for (RedisJobRepository.DueMember member : waiting.members()) {
             Optional<RedisJobRepository.RunData> candidate = repository.readAtShard(shard, member.member());
@@ -884,7 +888,8 @@ public final class RedisJobScheduler implements SmartLifecycle, AutoCloseable {
                 } else if (root.terminal()) {
                     fanoutCoordinator.reconcileTerminal(data.fanoutId(), data.run().runId(), data.rootAttempt(),
                             definition.name(), shard, rootState, fanoutTerminalError(root));
-                } else if (rootState.isEmpty()) {
+                } else if (rootState.isEmpty() || "ABSENT".equals(rootState)) {
+                    // 缺席保护还没有普通终态，仓储会复验原尝试与首次封桶凭据后再提交。
                     repository.failWaitingCreation(definition, data.run().runId());
                 }
             } else if (data.run().state() == RedisJobState.WAITING_CHILDREN) {
@@ -929,15 +934,35 @@ public final class RedisJobScheduler implements SmartLifecycle, AutoCloseable {
     /**
      * 业务作用：复验 Fanout root 状态并为非终态记录设置下一持久检查时刻。
      *
+     * 参数说明：
      * @param fanoutId Fanout 标识
      * @return 看门狗读取结果。
      */
     private ListResult watchFanoutRoot(String fanoutId) {
+        return watchFanoutRoot(fanoutId, null);
+    }
+
+    /**
+     * 业务作用：让持有删除候选的调用识别永久缺席保护，普通扫描保留桶的中性观察。
+     * 参数说明：
+     * @param fanoutId 已定位的原批次
+     * @param absenceIntent 删除候选按原普通尝试重算的摘要，普通看门传入空值
+     * @return 当前桶状态或确定缺席，保护不完整时拒绝回填。
+     */
+    private ListResult watchFanoutRoot(String fanoutId, String absenceIntent) {
+        Object[] arguments = absenceIntent != null
+                ? new Object[]{fanoutId, properties.getMaxScanIntervalMs(), "JOB_DELETED", absenceIntent}
+                : new Object[]{fanoutId, properties.getMaxScanIntervalMs()};
         var response = scripts.list(RedisJobScript.FANOUT_WATCH_ROOT,
                 new String[]{keys.fanoutRoot(fanoutId), keys.fanoutRoots(fanoutId)},
-                fanoutId, properties.getMaxScanIntervalMs());
+                arguments);
         String code = value(response, 0);
-        if (!"OK".equals(code)) return ListResult.EMPTY;
+        if ("NOT_FOUND".equals(code)) {
+            return ListResult.EMPTY;
+        }
+        if (!"OK".equals(code)) {
+            throw new IllegalStateException("Fanout 看门未能确认根状态");
+        }
         String state = value(response, 1);
         boolean terminal = Set.of("SUCCEEDED", "PARTIAL_FAILED", "FAILED", "CANCELLED").contains(state);
         return new ListResult(state, value(response, 2), integer(response, 3), value(response, 4),
@@ -1264,12 +1289,18 @@ public final class RedisJobScheduler implements SmartLifecycle, AutoCloseable {
      * 业务作用：在普通根的持久等待截止点后，跨 slot 关闭 Fanout 桶内新执行权，
      * 并在桶已终态或从未建立时幂等回填普通根。
      *
+     * 参数说明：
      * @param shard   普通根所在调度分片
-     * @param request 跨 slot 定位证据
+     * @param request 跨 slot 定位与同次普通创建意图
      * <p>返回：无返回值；未终态桶保留 waiting/reaping 由后续周期继续驱动。
      */
     private void driveDeletedFanout(int shard, RedisJobRepository.FanoutReapRequest request) {
-        ListResult result = watchFanoutRoot(request.fanoutId());
+        // 永久保护不含普通根投影，先重算批次以免错误候选借其它桶的缺席完成删除。
+        if (request.rootAttempt() <= 0
+                || !RedisJobIdentifiers.fanoutId(request.runId(), request.rootAttempt()).equals(request.fanoutId())) {
+            throw new IllegalStateException("删除收敛的 Fanout 批次身份冲突");
+        }
+        ListResult result = watchFanoutRoot(request.fanoutId(), request.absenceIntent());
         if (result.state().isEmpty()) {
             fanoutCoordinator.reconcileTerminal(request.fanoutId(), request.runId(), request.rootAttempt(),
                     request.jobName(), shard, "CANCELLED", "JOB_DELETED");
