@@ -11,6 +11,7 @@ import org.springframework.core.env.Environment;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -43,6 +44,8 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
     private final Environment environment;
     private final RedisJobProperties root;
     private final Map<String, RedisJobScheduler> schedulers = new ConcurrentHashMap<>();
+    // 运行期首次引用只在 lifecycle 锁内登记启动权。布局确认及订阅尚未完成时，公开路由不持有候选实例。
+    private final Map<String, SourceStartup> starting = new HashMap<>();
     private final List<RedisJobScheduler> managedSchedulers = new ArrayList<>();
     /* 生命周期状态锁：ConcurrentHashMap 只保证单次 map 操作安全，无法让"建立-启动-关闭"三种迁移互斥。 */
     private final Object lifecycle = new Object();
@@ -57,6 +60,14 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
     private boolean running;
     private boolean stopped;
     private boolean closed;
+
+    /** 业务作用：让同一来源的并发查询观察同一次启动，失败后的新尝试不改写旧等待者的结果。 */
+    private static final class SourceStartup {
+        private final Thread owner = Thread.currentThread();
+        private final CountDownLatch completed = new CountDownLatch(1);
+        private RedisJobScheduler ready;
+        private Throwable failure;
+    }
 
     /**
      * 业务作用：绑定配置来源与根级默认参数，构造后不创建任何 Scheduler，等待按实际使用的数据源惰性建立。
@@ -149,54 +160,87 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
     }
 
     /**
-     * 业务作用：取得指定数据源的 Scheduler，不存在时按逐源配置创建并纳入统一生命周期。
+     * 业务作用：按归一后的来源协调首次建立，运行期只交付完成启动的 Scheduler。
      *
      * <p>数据源没有对应 {@link RedisProxy} 时立即抛错终止启动：静默回退到默认数据源会把任务定义、Run、
      * Stream 和 Fanout 记录写进错误的 Redis，形成一份无人调度或被另一集群重复调度的定义。
      *
+     * <p>参数说明：
      * @param qualifier 数据源名，允许 Java 本地别名
-     * @return 该数据源独占的 Scheduler。
+     * @return 启动前供注解登记的实例，或运行期同一来源共享的已启动实例。启动失败时向同批调用方抛出原异常。
      */
     RedisJobScheduler resolve(String qualifier) {
         String sourceId = sourceId(qualifier);
-        RedisJobScheduler created;
-        boolean startNow;
-        // 建立与生命周期状态迁移必须线性化: 否则新建实例可能既没被本次调用启动、
-        // 也没被并发 start() 的弱一致迭代看到, 最终留下一台永不领取任务的 Scheduler;
-        // 与 close() 竞争时还可能在关闭之后放回一台持有线程池与连接的实例。
+        RedisJobScheduler created = null;
+        SourceStartup startup;
         synchronized (lifecycle) {
-            if (closed) throw new IllegalStateException("RedisJobSchedulers is closed");
-            if (stopped) throw new IllegalStateException("RedisJobSchedulers is stopped");
-            if (terminalRequested.get()) throw new IllegalStateException("RedisJobSchedulers is stopping");
+            // 停机快照冻结后不能再分配资源，已有路由也不能重新授予调用方。
+            if (closed) {
+                throw new IllegalStateException("RedisJobSchedulers is closed");
+            }
+            if (stopped) {
+                throw new IllegalStateException("RedisJobSchedulers is stopped");
+            }
+            if (terminalRequested.get()) {
+                throw new IllegalStateException("RedisJobSchedulers is stopping");
+            }
             RedisJobScheduler existing = schedulers.get(sourceId);
-            if (existing != null) return existing;
-            created = create(sourceId);
-            schedulers.put(sourceId, created);
-            // 构造完成即纳入终态所有权清单；运行期启动失败可以退出路由表，但在最终关闭完成前不能失去追踪。
-            managedSchedulers.add(created);
-            startNow = running;
+            if (existing != null) {
+                return existing;
+            }
+            startup = starting.get(sourceId);
+            if (startup == null) {
+                created = create(sourceId);
+                // 即使布局确认阻塞，停机也必须能找到候选实例并先行关闭准入。
+                managedSchedulers.add(created);
+                if (!running) {
+                    // 容器启动前先收集注解定义，由管理器 start 统一启动和回滚。
+                    schedulers.put(sourceId, created);
+                    rejectTerminalCreation(created);
+                    return created;
+                }
+                startup = new SourceStartup();
+                starting.put(sourceId, startup);
+            } else if (startup.owner == Thread.currentThread()) {
+                // 启动回调递归索取本来源不能等待自身，也不能借此绕过布局确认。
+                throw new IllegalStateException("recursive RedisJob startup for qualifier=" + sourceId);
+            }
         }
-        if (!startNow) {
-            rejectTerminalCreation(created);
-            return created;
+        if (created == null) {
+            // 等待期间不持有管理器锁，其他来源可独立建立，停机也能提交终态。
+            RedisJobShutdownSupport.await(startup.completed);
+            RedisJobShutdownSupport.rethrow(startup.failure);
+            rejectTerminalCreation(startup.ready);
+            return startup.ready;
         }
         try {
             created.start();
-        } catch (RuntimeException | Error error) {
-            // 启动失败的实例必须从登记表移除并释放: 留在表里, 下次取到的就是一台对外声称可用、
-            // 内部资源只起了一半的 Scheduler, 而运行期动态创建没有 Spring 销毁流程兜底。
             synchronized (lifecycle) {
-                schedulers.remove(sourceId, created);
+                // Redis 回包可能晚于关门请求，复验终态后才允许公开查询看到此来源。
+                rejectTerminalCreation(created);
+                schedulers.put(sourceId, created);
+                startup.ready = created;
             }
+            return created;
+        } catch (RuntimeException | Error error) {
+            startup.failure = error;
+            // 先收口旧实例再允许重试，避免同一来源的两次尝试同时持有订阅和执行资源。
             try {
                 created.close();
+                synchronized (lifecycle) {
+                    managedSchedulers.remove(created);
+                }
             } catch (RuntimeException | Error ignored) {
-                // 释放失败不顶替真正的启动失败原因
+                // 未完成收口的实例继续由管理器追踪，清理失败不覆盖首次启动异常。
             }
             throw error;
+        } finally {
+            synchronized (lifecycle) {
+                // 先固定本次结果再释放等待者，后续调用只能命中已发布实例或开启新一轮。
+                starting.remove(sourceId);
+                startup.completed.countDown();
+            }
         }
-        rejectTerminalCreation(created);
-        return created;
     }
 
     /**
@@ -493,7 +537,7 @@ public final class RedisJobSchedulers implements SmartLifecycle, AutoCloseable {
      *
      * <p>返回: 无返回值；管理器仍可接纳 source 时返回；终态已提交时先关闭该 source，再抛出稳定异常。
      *
-     * @param scheduler 刚放入管理器路由表的 Scheduler
+     * @param scheduler 准备发布或交付调用方的 Scheduler
      */
     private void rejectTerminalCreation(RedisJobScheduler scheduler) {
         if (!terminalRequested.get()) return;

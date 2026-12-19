@@ -445,7 +445,14 @@ RedisJobScheduler primary = RedisJobSchedulers.scheduler("primary");
 RedisJobScheduler match = RedisJobSchedulers.scheduler("match");
 ```
 
-The first reference creates that source lazily. Empty/unknown IDs and access after context shutdown reject.
+Before startup, the annotation registrar collects definitions for the manager to start together. Once the manager
+is running, the first call to `scheduler("archive")` waits for layout confirmation and startup. Concurrent calls
+through `archiveRedisProxy` join that attempt. On success, callers receive the same scheduler and the new source
+becomes visible in `all()` and `sourceIds()`.
+
+If the layout conflicts or startup fails, all callers waiting on that attempt receive the same failure.
+An active `primary` keeps scheduling. Check the connection and layout before retrying on `archive`.
+Switching to `primary` would create a separate job. Empty or unknown IDs and access after shutdown are rejected.
 One active manager owns static access per JVM. Finish closing the old context before creating a new manager; never
 reuse old Scheduler references across contexts.
 

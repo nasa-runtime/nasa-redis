@@ -598,8 +598,13 @@ RedisJobScheduler primary = RedisJobSchedulers.scheduler("primary");
 RedisJobScheduler match = RedisJobSchedulers.scheduler("match");
 ```
 
-静态入口第一次引用 source 时惰性建立 Scheduler，后续返回同一实例。业务没有引用的 RedisProxy 不会产生
-RedisJob 扫描线程、订阅或注册表成员；空 source、未知 source 和容器关闭后的访问都会直接拒绝。
+容器启动前，注解登记器先为声明的来源收集任务定义，随后由管理器统一启动。管理器运行后，首次调用
+`scheduler("archive")` 会等待该来源完成布局确认和启动。同期使用 `archiveRedisProxy` 的调用也等待
+这次启动。成功后各调用方得到同一实例，`all()` 和 `sourceIds()` 才能查到这个新来源。
+
+如果布局冲突或启动失败，等待同一次启动的调用方会收到相同的失败。已运行的 `primary` 继续调度。
+核对 `archive` 的连接和布局配置后，仍可从同一来源重新取得调度器。切勿改投 `primary`，否则会创建另一份任务。
+没有引用的 RedisProxy 不会产生 RedisJob 扫描线程、订阅或注册表成员。空来源、未知来源和容器关闭后的访问都会直接拒绝。
 静态入口绑定 JVM 内当前唯一的 `RedisJobSchedulers` 管理器，而不是脱离容器生命周期的全局对象：同一 JVM
 并行建立第二套管理器会被拒绝；原上下文关闭时先撤销静态入口，再关闭所有已建立 Scheduler。需要在同一 JVM
 顺序重建上下文时，必须等旧上下文完成关闭后再建立新管理器，旧 Scheduler 引用不能跨上下文复用。
