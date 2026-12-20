@@ -14,6 +14,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -39,7 +40,7 @@ final class RedisJobSourceOverrides {
     /**
      * 业务作用：按 Spring 配置优先级向单个来源的根参数副本叠加显式覆盖。
      *
-     * <p>返回：只修改当前副本。别名存在多个可能归属时拒绝绑定，不发布调度器。
+     * <p>返回：只修改当前副本。别名归属不明或同优先级的字段值冲突时拒绝绑定，不发布调度器。
      *
      * <p>参数说明：
      * @param environment 容器配置及占位符解析环境
@@ -60,15 +61,17 @@ final class RedisJobSourceOverrides {
         String alias = fold(sourceId);
         boolean ambiguous = registered.stream().anyMatch(id -> !id.equals(sourceId) && alias.equals(fold(id)));
         var selected = new ArrayList<ConfigurationPropertySource>();
+        var covered = new HashSet<ConfigurationPropertyName>();
         for (var layer : ConfigurationPropertySources.get(environment)) {
             if (!(layer.getUnderlyingSource() instanceof EnumerablePropertySource<?> raw)) {
                 selected.add(nonEnumerable(layer, sourceId, ambiguous));
                 continue;
             }
-            var exact = new MapConfigurationPropertySource();
-            var fallback = new MapConfigurationPropertySource();
+            var exact = new HashMap<ConfigurationPropertyName, Set<Object>>();
+            var fallback = new HashMap<ConfigurationPropertyName, Set<Object>>();
             for (String key : raw.getPropertyNames()) {
-                String path = path(key, raw instanceof SystemEnvironmentPropertySource);
+                boolean system = raw instanceof SystemEnvironmentPropertySource && key.startsWith(ENV_PREFIX);
+                String path = path(key, system);
                 if (path == null) {
                     continue;
                 }
@@ -83,30 +86,78 @@ final class RedisJobSourceOverrides {
                     continue;
                 }
                 String owner = path.substring(0, split);
-                if (owner.startsWith("[") && owner.endsWith("]")) {
+                if (!system && owner.startsWith("[") && owner.endsWith("]")) {
                     owner = owner.substring(1, owner.length() - 1);
                 }
-                boolean direct = owner.equals(sourceId);
-                if (!direct) {
-                    // 完整拼写属于另一已登记来源时禁止借用。只有无精确归属的别名才需要判定唯一性。
-                    if (registered.contains(owner) || !alias.equals(fold(owner))) {
-                        continue;
-                    }
-                    if (ambiguous) {
-                        throw new IllegalStateException("ambiguous RedisJob source override: " + owner);
-                    }
+                boolean direct = !system && owner.equals(sourceId);
+                if (!direct && !matchesAlias(owner, system, sourceId, registered)) {
+                    continue;
                 }
+                var field = ConfigurationPropertyName.adapt("job" + path.substring(split), '.');
                 Object value = raw.getProperty(key);
-                if (value != null) {
-                    (direct ? exact : fallback).put("job" + path.substring(split), value);
+                if (value != null && !covered.contains(field)) {
+                    (direct ? exact : fallback).computeIfAbsent(field, ignored -> new HashSet<>()).add(value);
                 }
             }
-            // 同层精确名称优先，不同层继续遵守容器原有优先级。
-            selected.add(exact);
-            selected.add(fallback);
+            // 先逐字段选同层精确来源，再检查有效值。低优先级的别名不能推翻精确配置。
+            fallback.putAll(exact);
+            var values = new MapConfigurationPropertySource();
+            for (var entry : fallback.entrySet()) {
+                // 不得由属性遍历顺序决定是否开放调度，也不把原始配置值写入异常。
+                if (entry.getValue().size() != 1) {
+                    throw new IllegalStateException("conflicting RedisJob source override: "
+                            + sourceId + " " + entry.getKey());
+                }
+                values.put(entry.getKey().toString(), entry.getValue().iterator().next());
+            }
+            covered.addAll(fallback.keySet());
+            selected.add(values);
         }
         new Binder(selected, new PropertySourcesPlaceholdersResolver(environment))
                 .bind("job", Bindable.ofInstance(target));
+    }
+
+    /**
+     * 业务作用：在登记表中确定兼容拼写的唯一归属，避免环境变量编码把关闭项转给另一个来源。
+     *
+     * <p>参数说明：
+     * @param owner 属性键中的原始来源段
+     * @param system 是否来自大写下划线形式的系统环境变量
+     * @param sourceId 正在创建的规范来源
+     * @param registered 已登记的全部任务来源
+     * @return 仅匹配当前来源时返回 true，属于其它来源或无效时返回 false，有多个候选时拒绝相关来源。
+     */
+    private static boolean matchesAlias(String owner, boolean system, String sourceId, Set<String> registered) {
+        // 普通属性保留完整拼写，不能借用已登记的其它来源，也不能把 PRIMARY 等保留名折叠成有效配置。
+        if (!system && (!RedisJobNames.isSourceId(owner) || registered.contains(owner))) {
+            return false;
+        }
+        if (!matchesEncoding(owner, system, sourceId)) {
+            return false;
+        }
+        // 环境变量中的大写和下划线是编码结果，即使碰巧等于某个原名，也不能据此排除其它来源。
+        for (String id : registered) {
+            if (!id.equals(sourceId) && matchesEncoding(owner, system, id)) {
+                throw new IllegalStateException("ambiguous RedisJob source override: " + owner);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 业务作用：同时核对兼容别名和 Spring 用下划线分隔路径的环境变量表示。
+     *
+     * <p>参数说明：
+     * @param owner 属性中的来源拼写
+     * @param system 是否属于系统环境变量编码
+     * @param id 登记表中的规范来源名
+     * @return 任一种表示可指向该来源时返回 true。
+     */
+    private static boolean matchesEncoding(String owner, boolean system, String id) {
+        String alias = fold(id);
+        return alias.equals(fold(owner))
+                || (system && (alias.replace('.', '_').equalsIgnoreCase(owner)
+                || id.replace("-", "").replace('.', '_').equalsIgnoreCase(owner)));
     }
 
     /**
@@ -114,7 +165,7 @@ final class RedisJobSourceOverrides {
      *
      * <p>参数说明：
      * @param key 属性源公开的原始键
-     * @param system 是否为系统环境变量
+     * @param system 是否已识别出逐源环境变量前缀
      * @return 来源和属性组成的路径，非逐源配置返回 null。
      */
     private static String path(String key, boolean system) {
@@ -124,7 +175,7 @@ final class RedisJobSourceOverrides {
         if (key.startsWith(PREFIX + "[")) {
             return key.substring(PREFIX.length());
         }
-        if (system && key.startsWith(ENV_PREFIX)) {
+        if (system) {
             String rest = key.substring(ENV_PREFIX.length());
             int split = rest.lastIndexOf('_');
             if (split > 0) {

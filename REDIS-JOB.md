@@ -707,6 +707,25 @@ nasa:
 `userCenter` 或 `USER_CENTER`。未精确命中的别名如果同时匹配多个来源，相关来源会拒绝启动。无法枚举原始键的配置层若返回有歧义的覆盖值，也会拒绝启动。
 此时请用能保留来源拼写的配置文件，逐个写明完整来源名。
 
+普通属性键保留来源拼写，保留名不参与逐源覆盖。调用 `scheduler("PRIMARY")` 可以选择默认源，
+但在属性文件中应写 `nasa.redis.job.sources.primary.enabled=false`。把这里的 `primary` 写为
+`PRIMARY` 不会关闭默认源。环境变量中的大写来自编码，`NASA_REDIS_JOB_SOURCES_PRIMARY_ENABLED=false`
+可以关闭唯一匹配的默认源。
+
+环境变量用下划线表示路径分隔符，同时兼容旧的来源别名。若同时登记 `east.1` 和 `east_1`，
+`NASA_REDIS_JOB_SOURCES_EAST_1_ENABLED` 有两种归属。两者都拒绝启动，其他来源仍可独立使用。
+请先删除这个环境变量，再按原名配置。例如只关闭 `east.1` 时使用以下属性。
+
+```properties
+nasa.redis.job.sources[east.1].enabled=false
+nasa.redis.job.sources[east_1].enabled=true
+```
+
+每层按字段选择覆盖值。同一字段出现多个兼容别名时，相同的原始值可以合并。
+若 `user-center.enabled` 和 `user_center.enabled` 在同层指向唯一登记的 `userCenter` 却取值不同，
+该来源拒绝启动。可移除冲突项，或在同一层明确设置 `nasa.redis.job.sources.userCenter.enabled`。
+不同字段可独立继承，同一字段的选择不依赖属性排列顺序。
+
 ```yaml
 nasa:
   redis:

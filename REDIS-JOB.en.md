@@ -559,6 +559,25 @@ An alias that matches multiple sources without an exact match prevents those sou
 The same applies to ambiguous values from configuration layers that cannot enumerate their original keys.
 Use exact IDs in a configuration file that preserves their spelling.
 
+Java ignores reserved spellings in ordinary property keys. A call to `scheduler("PRIMARY")` can select the default
+source, but disabling it requires `nasa.redis.job.sources.primary.enabled=false` with lowercase `primary`.
+Environment variables use uppercase encoding, so `NASA_REDIS_JOB_SOURCES_PRIMARY_ENABLED=false` can disable
+the default source when it is the only match.
+
+An underscore in an environment variable can represent a path separator or part of a legacy alias. With both
+`east.1` and `east_1` registered, `NASA_REDIS_JOB_SOURCES_EAST_1_ENABLED` prevents both sources from starting.
+Other sources remain independent. Remove that variable and use the exact IDs to disable only `east.1`.
+
+```properties
+nasa.redis.job.sources[east.1].enabled=false
+nasa.redis.job.sources[east_1].enabled=true
+```
+
+Java resolves each field separately in each layer. Multiple aliases can supply the same raw value. If
+`user-center.enabled` and `user_center.enabled` refer to the same registered `userCenter` but disagree in one
+layer, that source cannot start. Remove the conflict or set `nasa.redis.job.sources.userCenter.enabled`
+explicitly in the same layer. Other fields can still be inherited. Property order does not determine the outcome.
+
 ```yaml
 nasa:
   redis:

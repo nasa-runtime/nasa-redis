@@ -372,6 +372,11 @@ without a Spring Bean suffix). Missing sources fail startup instead of falling b
 overrides parameters; it does not instantiate an unreferenced source. See [RedisJob](REDIS-JOB.en.md) for identity,
 source revalidation, layout gates, full configuration, and operations.
 
+Use canonical IDs in properties. For example, `nasa.redis.job.sources.primary.enabled=false` disables the default
+source. Java ignores the reserved spelling `PRIMARY` in property keys. Ambiguous environment variables or conflicting
+values for a field at the same priority prevent affected schedulers from starting. Remove the ambiguous variable and
+configure each source explicitly in a properties file.
+
 ### RedisProxy nonce-idempotent counters
 
 Ordinary increment/decrement commands apply on every receipt, leaving uncertain retries ambiguous. The `Idempotent`

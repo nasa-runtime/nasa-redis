@@ -55,12 +55,25 @@ final class RedisJobNames {
      * @return 可用于逐源配置和持久键的标识，非法名称、保留别名和含分隔符的名称被拒绝。
      */
     static String requireSourceId(String value) {
-        // 冒号分隔来源和命名空间。默认源只持久化 primary，default 留给 Rust 的资源登记入口。
-        if (value.indexOf(':') >= 0 || hasBeanSuffix(value) || "default".equals(value)
-                || ("primary".equalsIgnoreCase(value) && !"primary".equals(value))) {
+        // 本地调用别名不能独立派生任务键。
+        if (!isSourceId(value)) {
             throw new IllegalArgumentException("invalid or reserved RedisJob qualifier");
         }
-        return requireName(value, "qualifier");
+        return value;
+    }
+
+    /**
+     * 业务作用：在共享来源登记和普通逐源属性匹配时使用相同的名称约束，避免别名折叠绕过保留名。
+     *
+     * <p>参数说明：
+     * @param value 待判定的完整名称，不再裁剪或解释本地别名
+     * @return 符合协议且不属于保留拼写时返回 true。
+     */
+    static boolean isSourceId(String value) {
+        // 冒号分隔来源和命名空间。默认源只持久化 primary，default 留给 Rust 的资源登记入口。
+        return value != null && SAFE.matcher(value).matches() && value.indexOf(':') < 0
+                && !hasBeanSuffix(value) && !"default".equals(value)
+                && (!"primary".equalsIgnoreCase(value) || "primary".equals(value));
     }
 
     /**

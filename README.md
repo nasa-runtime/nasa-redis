@@ -429,6 +429,10 @@ Map<String, Long> metrics = scheduler.metrics().snapshot();
 不会产生 RedisJob 线程、订阅或注册表成员。多数据源身份、来源复验与不可变布局门禁见
 [RedisJob 架构与运行指南](REDIS-JOB.md) 的「多数据源」章节。
 
+逐源属性请用规范名，例如用 `nasa.redis.job.sources.primary.enabled=false` 关闭默认源。
+普通属性中的 `PRIMARY` 不生效。环境变量无法区分已登记来源，或同层同一字段的有效配置互相冲突时，
+相关 Scheduler 拒绝启动。请移除歧义变量，并在属性文件中逐个指定来源。
+
 详细键模型、状态机、失败边界、配置关系和运维约束见 [RedisJob 架构与运行指南](REDIS-JOB.md)。
 
 ### RedisProxy nonce 幂等计数
