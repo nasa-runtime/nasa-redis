@@ -65,12 +65,16 @@ final class RedisJobSourceOverrides {
         }
         String alias = fold(sourceId);
         var candidates = registered.stream().filter(id -> alias.equals(fold(id))).toList();
+        String encoded = environmentId(sourceId);
+        var peers = registered.stream()
+                .filter(id -> !sourceId.equals(id) && encoded.equals(environmentId(id)))
+                .toList();
         var layers = new ArrayList<ConfigurationPropertySource>();
         collectLayers(ConfigurationPropertySources.get(environment), layers);
         var selected = new ArrayList<ConfigurationPropertySource>();
         for (var layer : layers) {
             if (!(layer.getUnderlyingSource() instanceof EnumerablePropertySource<?> raw)) {
-                selected.add(nonEnumerable(layer, sourceId, candidates));
+                selected.add(nonEnumerable(layer, sourceId, candidates, peers));
                 continue;
             }
             var exact = new HashMap<ConfigurationPropertyName, List<String>>();
@@ -228,8 +232,20 @@ final class RedisJobSourceOverrides {
     private static boolean matchesEncoding(String owner, boolean system, String id) {
         String alias = fold(id);
         return alias.equals(fold(owner))
-                || (system && (alias.replace('.', '_').equalsIgnoreCase(owner)
+                || (system && (environmentId(id).equalsIgnoreCase(owner)
+                || alias.replace('.', '_').equalsIgnoreCase(owner)
                 || id.replace("-", "").replace('.', '_').equalsIgnoreCase(owner)));
+    }
+
+    /**
+     * 业务作用：识别 Spring 按环境变量查询时可能合并的来源名，不改变代理登记名和 Redis 键。
+     *
+     * <p>参数说明：
+     * @param id 登记表中的来源原名
+     * @return 将路径分隔符和连字符映射为下划线后的大写来源段。
+     */
+    private static String environmentId(String id) {
+        return id.replace('.', '_').replace('-', '_').toUpperCase(Locale.ROOT);
     }
 
     /**
@@ -295,16 +311,38 @@ final class RedisJobSourceOverrides {
     }
 
     /**
+     * 业务作用：在无法枚举原始键时复核同一环境变量可能对应的其它来源，避免单个覆盖值跨源生效。
+     *
+     * <p>参数说明：
+     * @param raw 按名读取当前字段的属性源
+     * @param peers 环境变量编码相同的其它登记来源
+     * @param field 不含来源段的字段路径
+     * @param value 当前来源按原名取得的值
+     * @return 同层其它候选原名读到相同值时返回 true，无法证明两者独立配置。
+     */
+    private static boolean sharedLookup(PropertySource<?> raw, List<String> peers, String field, Object value) {
+        for (String peer : peers) {
+            for (String key : originalKeys(peer, field)) {
+                if (value.equals(raw.getProperty(key))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * 业务作用：按字段优先查询登记原名，避免大小写或下划线被折叠后遗漏禁用和命名空间。
      *
      * <p>参数说明：
      * @param layer 当前配置层
      * @param sourceId 待绑定的来源
      * @param candidates 共享宽松拼写的全部登记标识，包括当前来源
+     * @param peers 可能被 Spring 转换为相同环境变量名的其它来源
      * @return 仅在高层未提供该字段时读取当前层。取值归属不唯一时拒绝创建调度器。
      */
     private static ConfigurationPropertySource nonEnumerable(
-            ConfigurationPropertySource layer, String sourceId, List<String> candidates) {
+            ConfigurationPropertySource layer, String sourceId, List<String> candidates, List<String> peers) {
         var normalized = ConfigurationPropertyName.adapt(sourceId, '.');
         var prefix = ConfigurationPropertyName.of(PREFIX).append(normalized);
         boolean ambiguous = candidates.size() > 1;
@@ -317,12 +355,14 @@ final class RedisJobSourceOverrides {
                 // 不可枚举的提供方可能自行折叠键名。逐个检查同形来源，防止仅一方命中时另一方误用根配置。
                 for (String id : candidates) {
                     var exact = readField(raw, id, name, originalKeys(id, field.toString()));
-                    if (exact != null) {
-                        if (ambiguous) {
-                            throw new InvalidOverride("ambiguous RedisJob source override: " + sourceId);
-                        }
-                        return exact;
+                    if (exact == null) {
+                        continue;
                     }
+                    // 按名查询可能委托给环境变量。无法证明归属时拒绝发布，防止任务写入另一来源指定的空间。
+                    if (ambiguous || sharedLookup(raw, peers, field.toString(), exact.getValue())) {
+                        throw new InvalidOverride("ambiguous RedisJob source override: " + sourceId);
+                    }
+                    return exact;
                 }
             }
             // 仅在原名缺值时兼容 Spring 规范键。禁止把路径层级不同的名称或保留名借给当前来源。

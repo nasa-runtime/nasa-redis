@@ -585,6 +585,13 @@ and `false` disables the source. Java checks the lower values only if the higher
 A missing namespace can still come from a lower layer. Startup fails if the effective value cannot be converted
 or if a lookup by name cannot distinguish multiple registered sources.
 
+The manager traverses nested `CompositePropertySource` instances in Spring lookup order. A child that only
+supports lookup by name can supply `enabled` while a later properties file supplies a missing `namespace`.
+Other sources can start independently. If a lookup-only layer returns the same value for the same field of
+`east.1` and `east_1`, the IDs also share an environment variable spelling. Java rejects both sources because
+it cannot verify ownership. Even for intentionally equal values, remove the ambiguous setting and configure
+each ID in a properties file that lists its keys. Removing a setting does not migrate existing jobs.
+
 Within each layer, Java queries the registered spelling first and tries the Spring-normalized path only
 if the value is missing. Set `nasa.redis.job.sources.ArchiveEast.enabled=false` to disable that source
 or `nasa.redis.job.sources[north_1].namespace=finance` to select a job namespace.

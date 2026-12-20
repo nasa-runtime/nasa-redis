@@ -378,6 +378,7 @@ values for a field at the same priority prevent affected schedulers from startin
 configure each source explicitly in a properties file.
 Spring resolves each field independently. A higher-priority source that only supports lookup by name
 can still override conflicting values for that field in a lower layer.
+Nested `CompositePropertySource` instances preserve child order and can combine lookup-only sources with ordinary properties files.
 Lookups preserve the registered spelling, including the case in `ArchiveEast` and the underscore in `north_1`.
 Use the same ID and namespace in all three clients to access the same jobs.
 

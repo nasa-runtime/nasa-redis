@@ -732,6 +732,12 @@ nasa.redis.job.sources[east_1].enabled=true
 高层未提供该字段时才检查低层的取值冲突。若高层未设置命名空间，则继续从低层读取命名空间。
 高层值无法转换时启动失败。只能按名称查询的属性源无法区分多个同形来源时，也会拒绝启动。
 
+`CompositePropertySource` 可嵌套，管理器按 Spring 的查找顺序逐个处理子源。只支持按名查询的子源
+可以提供 `enabled`，后面的属性文件仍能提供缺失的 `namespace`，其他来源照常启动。
+当 `east.1` 与 `east_1` 在同一按名查询层对同一字段返回相同值时，两者的环境变量编码也相同，
+管理器无法确认归属，会拒绝启动两者。即使业务有意使用相同值，也请移除这层的歧义配置，
+改用能列出原始键的属性文件分别配置。仅移除配置项不会迁移 Redis 中的已有任务。
+
 按名查询时，每层先查登记原名，缺值时才尝试 Spring 规范化路径。可使用
 `nasa.redis.job.sources.ArchiveEast.enabled=false` 禁止该来源启动，也可用
 `nasa.redis.job.sources[north_1].namespace=finance` 指定任务命名空间。
