@@ -555,8 +555,10 @@ With both `east-1` and `east1` registered, disabling one leaves the other enable
 Within one layer an exact ID takes priority over an alias.
 
 If only one registered source matches, `userCenter` can also be configured as `user-center` or `USER_CENTER`.
-An alias that matches multiple sources without an exact match prevents those sources from starting.
-The same applies to ambiguous values from configuration layers that cannot enumerate their original keys.
+An ambiguous alias blocks only a source that needs the value. When registered IDs differ only by case,
+hyphens or underscores, Java queries each original spelling in a lookup-only layer. For example,
+`orders` and `Orders` can supply distinct values for `namespace`. If all are absent, lookup continues
+in lower layers. Partial coverage or a repeated value in the group leaves ownership ambiguous.
 Use exact IDs in a configuration file that preserves their spelling.
 
 Java ignores reserved spellings in ordinary property keys. A call to `scheduler("PRIMARY")` can select the default
@@ -565,7 +567,7 @@ Environment variables use uppercase encoding, so `NASA_REDIS_JOB_SOURCES_PRIMARY
 the default source when it is the only match.
 
 An underscore in an environment variable can represent a path separator or part of a legacy alias. With both
-`east.1` and `east_1` registered, `NASA_REDIS_JOB_SOURCES_EAST_1_ENABLED` prevents both sources from starting.
+`east.1` and `east_1` registered, `NASA_REDIS_JOB_SOURCES_EAST_1_ENABLED` blocks each source that needs to read `enabled` from that layer.
 Other sources remain independent. Remove that variable and use the exact IDs to disable only `east.1`.
 
 ```properties
@@ -588,8 +590,9 @@ or if a lookup by name cannot distinguish multiple registered sources.
 The manager traverses nested `CompositePropertySource` instances in Spring lookup order. A child that only
 supports lookup by name can supply `enabled` while a later properties file supplies a missing `namespace`.
 Other sources can start independently. If a lookup-only layer returns the same value for the same field of
-`east.1` and `east_1`, the IDs also share an environment variable spelling. Java rejects both sources because
-it cannot verify ownership. Even for intentionally equal values, remove the ambiguous setting and configure
+`east.1` and `east_1`, the IDs also share an environment variable spelling and Java cannot verify ownership.
+Explicit namespaces for both IDs in a higher layer prevent the ambiguous lower namespace from being read.
+If only one ID is covered, the other still fails to start. Even for intentionally equal values, remove the ambiguous setting and configure
 each ID in a properties file that lists its keys. Removing a setting does not migrate existing jobs.
 
 Within each layer, Java queries the registered spelling first and tries the Spring-normalized path only

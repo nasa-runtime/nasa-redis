@@ -79,6 +79,7 @@ final class RedisJobSourceOverrides {
             }
             var exact = new HashMap<ConfigurationPropertyName, List<String>>();
             var fallback = new HashMap<ConfigurationPropertyName, List<String>>();
+            var ambiguous = new HashSet<String>();
             for (String key : raw.getPropertyNames()) {
                 boolean system = raw instanceof SystemEnvironmentPropertySource && key.startsWith(ENV_PREFIX);
                 String path = path(key, system);
@@ -99,18 +100,23 @@ final class RedisJobSourceOverrides {
                 if (!system && owner.startsWith("[") && owner.endsWith("]")) {
                     owner = owner.substring(1, owner.length() - 1);
                 }
-                boolean direct = !system && owner.equals(sourceId);
-                if (!direct && !matchesAlias(owner, system, sourceId, registered)) {
+                var match = classify(owner, system, sourceId, registered);
+                if (match == Match.NONE) {
                     continue;
                 }
+                // 枚举只记录归属。提前拒绝会让低层环境变量阻断已经由高层原名明确配置的来源。
+                if (match == Match.AMBIGUOUS) {
+                    ambiguous.add(key);
+                }
                 var field = ConfigurationPropertyName.adapt("job" + path.substring(split), '.');
-                (direct ? exact : fallback).computeIfAbsent(field, ignored -> new ArrayList<>()).add(key);
+                var index = match == Match.EXACT ? exact : fallback;
+                index.computeIfAbsent(field, ignored -> new ArrayList<>()).add(key);
             }
             // 高层可能只能按名查询。由 Binder 逐字段决定访问哪一层，不能提前用低层冲突阻断已覆盖的字段。
             if (!exact.isEmpty() || !fallback.isEmpty()) {
                 selected.add(field -> {
-                    var value = readField(raw, sourceId, field, exact.get(field));
-                    return value != null ? value : readField(raw, sourceId, field, fallback.get(field));
+                    var value = readField(raw, sourceId, field, exact.get(field), Set.of());
+                    return value != null ? value : readField(raw, sourceId, field, fallback.get(field), ambiguous);
                 });
             }
         }
@@ -155,10 +161,12 @@ final class RedisJobSourceOverrides {
      * @param sourceId 待启动的规范来源
      * @param field Binder 正在读取的属性字段
      * @param keys 同一来源、同一优先级下该字段的原始键，未声明时为 null
-     * @return 唯一有效值对应的属性，未提供值时返回 null 以继续查找，值冲突时拒绝启动。
+     * @param ambiguous 当前层可能指向多个来源的原始键，精确原名不参与别名匹配
+     * @return 唯一有效值对应的属性，未提供值时返回 null 以继续查找，归属不明或值冲突时拒绝启动。
      */
     private static ConfigurationProperty readField(PropertySource<?> raw, String sourceId,
-                                                   ConfigurationPropertyName field, List<String> keys) {
+                                                   ConfigurationPropertyName field, List<String> keys,
+                                                   Set<String> ambiguous) {
         if (keys == null) {
             return null;
         }
@@ -167,6 +175,10 @@ final class RedisJobSourceOverrides {
             Object candidate = raw.getProperty(key);
             if (candidate == null) {
                 continue;
+            }
+            // 只有实际参与绑定的值才有路由影响。此时仍无法确定归属就不能发布调度器或继承更低层的值。
+            if (ambiguous.contains(key)) {
+                throw new InvalidOverride("ambiguous RedisJob source override: " + sourceId + " " + field);
             }
             // 不允许后读到的别名覆盖相反的启停或布局指令，异常中只暴露来源和字段名。
             if (value != null && !value.equals(candidate)) {
@@ -193,31 +205,41 @@ final class RedisJobSourceOverrides {
         }
     }
 
+    private enum Match {
+        NONE,
+        EXACT,
+        ALIAS,
+        AMBIGUOUS
+    }
+
     /**
-     * 业务作用：在登记表中确定兼容拼写的唯一归属，避免环境变量编码把关闭项转给另一个来源。
+     * 业务作用：按登记表标记当前层的原名和兼容别名，把歧义裁决推迟到实际读取该字段时。
      *
      * <p>参数说明：
      * @param owner 属性键中的原始来源段
      * @param system 是否来自大写下划线形式的系统环境变量
      * @param sourceId 正在创建的规范来源
      * @param registered 已登记的全部任务来源
-     * @return 仅匹配当前来源时返回 true，属于其它来源或无效时返回 false，有多个候选时拒绝相关来源。
+     * @return 区分无关键、精确原名、唯一别名和歧义别名，不读取属性值。
      */
-    private static boolean matchesAlias(String owner, boolean system, String sourceId, Set<String> registered) {
+    private static Match classify(String owner, boolean system, String sourceId, Set<String> registered) {
+        if (!system && owner.equals(sourceId)) {
+            return Match.EXACT;
+        }
         // 普通属性保留完整拼写，不能借用已登记的其它来源，也不能把 PRIMARY 等保留名折叠成有效配置。
         if (!system && (!RedisJobNames.isSourceId(owner) || registered.contains(owner))) {
-            return false;
+            return Match.NONE;
         }
         if (!matchesEncoding(owner, system, sourceId)) {
-            return false;
+            return Match.NONE;
         }
         // 环境变量中的大写和下划线是编码结果，即使碰巧等于某个原名，也不能据此排除其它来源。
         for (String id : registered) {
             if (!id.equals(sourceId) && matchesEncoding(owner, system, id)) {
-                throw new InvalidOverride("ambiguous RedisJob source override: " + owner);
+                return Match.AMBIGUOUS;
             }
         }
-        return true;
+        return Match.ALIAS;
     }
 
     /**
@@ -324,12 +346,12 @@ final class RedisJobSourceOverrides {
                                                        List<String> candidates, ConfigurationPropertyName name) {
         String field = name.subName(1).toString();
         if (candidates.size() == 1) {
-            return readField(raw, sourceId, name, originalKeys(sourceId, field));
+            return readField(raw, sourceId, name, originalKeys(sourceId, field), Set.of());
         }
         ConfigurationProperty selected = null;
         var values = new HashSet<>();
         for (String id : candidates) {
-            var value = readField(raw, id, name, originalKeys(id, field));
+            var value = readField(raw, id, name, originalKeys(id, field), Set.of());
             if (value != null) {
                 values.add(value.getValue());
                 if (id.equals(sourceId)) {

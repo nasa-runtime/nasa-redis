@@ -373,9 +373,9 @@ overrides parameters; it does not instantiate an unreferenced source. See [Redis
 source revalidation, layout gates, full configuration, and operations.
 
 Use canonical IDs in properties. For example, `nasa.redis.job.sources.primary.enabled=false` disables the default
-source. Java ignores the reserved spelling `PRIMARY` in property keys. Ambiguous environment variables or conflicting
-values for a field at the same priority prevent affected schedulers from starting. Remove the ambiguous variable and
-configure each source explicitly in a properties file.
+source. Java ignores the reserved spelling `PRIMARY` in property keys. A conflict or ambiguous variable blocks a
+scheduler only when it affects a field that the scheduler uses. A lookup-only source can supply different
+namespaces for `orders` and `Orders`. To set the same value for both, list each original key in a properties file.
 Spring resolves each field independently. A higher-priority source that only supports lookup by name
 can still override conflicting values for that field in a lower layer.
 Nested `CompositePropertySource` instances preserve child order and can combine lookup-only sources with ordinary properties files.
