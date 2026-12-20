@@ -726,6 +726,12 @@ nasa.redis.job.sources[east_1].enabled=true
 该来源拒绝启动。可移除冲突项，或在同一层明确设置 `nasa.redis.job.sources.userCenter.enabled`。
 不同字段可独立继承，同一字段的选择不依赖属性排列顺序。
 
+配置层能否枚举属性名不改变优先级。假设高优先级属性源仅能按名称查询，
+并为 `nasa.redis.job.sources.ledger.enabled` 提供明确的值。即使低层的 `led-ger.enabled` 与
+`led_ger.enabled` 互相冲突，管理器仍使用高层的值。`true` 允许继续启动，`false` 明确禁用。
+高层未提供该字段时才检查低层的取值冲突。若高层未设置命名空间，则继续从低层读取命名空间。
+高层值无法转换时启动失败。只能按名称查询的属性源无法区分多个同形来源时，也会拒绝启动。
+
 ```yaml
 nasa:
   redis:

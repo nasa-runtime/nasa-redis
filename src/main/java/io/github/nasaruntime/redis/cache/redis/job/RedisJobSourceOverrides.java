@@ -1,6 +1,7 @@
 package io.github.nasaruntime.redis.cache.redis.job;
 
 import io.github.nasaruntime.redis.cache.redis.RedisProxy;
+import org.springframework.boot.context.properties.bind.BindException;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.bind.PropertySourcesPlaceholdersResolver;
@@ -8,7 +9,6 @@ import org.springframework.boot.context.properties.source.ConfigurationProperty;
 import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySource;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
-import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
@@ -16,6 +16,7 @@ import org.springframework.core.env.SystemEnvironmentPropertySource;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -61,14 +62,13 @@ final class RedisJobSourceOverrides {
         String alias = fold(sourceId);
         boolean ambiguous = registered.stream().anyMatch(id -> !id.equals(sourceId) && alias.equals(fold(id)));
         var selected = new ArrayList<ConfigurationPropertySource>();
-        var covered = new HashSet<ConfigurationPropertyName>();
         for (var layer : ConfigurationPropertySources.get(environment)) {
             if (!(layer.getUnderlyingSource() instanceof EnumerablePropertySource<?> raw)) {
                 selected.add(nonEnumerable(layer, sourceId, ambiguous));
                 continue;
             }
-            var exact = new HashMap<ConfigurationPropertyName, Set<Object>>();
-            var fallback = new HashMap<ConfigurationPropertyName, Set<Object>>();
+            var exact = new HashMap<ConfigurationPropertyName, List<String>>();
+            var fallback = new HashMap<ConfigurationPropertyName, List<String>>();
             for (String key : raw.getPropertyNames()) {
                 boolean system = raw instanceof SystemEnvironmentPropertySource && key.startsWith(ENV_PREFIX);
                 String path = path(key, system);
@@ -94,27 +94,72 @@ final class RedisJobSourceOverrides {
                     continue;
                 }
                 var field = ConfigurationPropertyName.adapt("job" + path.substring(split), '.');
-                Object value = raw.getProperty(key);
-                if (value != null && !covered.contains(field)) {
-                    (direct ? exact : fallback).computeIfAbsent(field, ignored -> new HashSet<>()).add(value);
-                }
+                (direct ? exact : fallback).computeIfAbsent(field, ignored -> new ArrayList<>()).add(key);
             }
-            // 先逐字段选同层精确来源，再检查有效值。低优先级的别名不能推翻精确配置。
-            fallback.putAll(exact);
-            var values = new MapConfigurationPropertySource();
-            for (var entry : fallback.entrySet()) {
-                // 不得由属性遍历顺序决定是否开放调度，也不把原始配置值写入异常。
-                if (entry.getValue().size() != 1) {
-                    throw new IllegalStateException("conflicting RedisJob source override: "
-                            + sourceId + " " + entry.getKey());
-                }
-                values.put(entry.getKey().toString(), entry.getValue().iterator().next());
+            // 高层可能只能按名查询。由 Binder 逐字段决定访问哪一层，不能提前用低层冲突阻断已覆盖的字段。
+            if (!exact.isEmpty() || !fallback.isEmpty()) {
+                selected.add(field -> {
+                    var value = readField(raw, sourceId, field, exact.get(field));
+                    return value != null ? value : readField(raw, sourceId, field, fallback.get(field));
+                });
             }
-            covered.addAll(fallback.keySet());
-            selected.add(values);
         }
-        new Binder(selected, new PropertySourcesPlaceholdersResolver(environment))
-                .bind("job", Bindable.ofInstance(target));
+        try {
+            new Binder(selected, new PropertySourcesPlaceholdersResolver(environment))
+                    .bind("job", Bindable.ofInstance(target));
+        } catch (BindException failure) {
+            // 只还原逐源拒绝原因，类型转换、占位符等绑定失败仍保留 Spring 的字段诊断。
+            if (failure.getCause() instanceof InvalidOverride invalid) {
+                throw invalid;
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * 业务作用：仅在当前层实际承担该字段时核对同优先级的原始值，避免遍历顺序改变调度准入。
+     *
+     * <p>参数说明：
+     * @param raw 保留原始属性拼写的当前配置层
+     * @param sourceId 待启动的规范来源
+     * @param field Binder 正在读取的属性字段
+     * @param keys 同一来源、同一优先级下该字段的原始键，未声明时为 null
+     * @return 唯一有效值对应的属性，未提供值时返回 null 以继续查找，值冲突时拒绝启动。
+     */
+    private static ConfigurationProperty readField(EnumerablePropertySource<?> raw, String sourceId,
+                                                    ConfigurationPropertyName field, List<String> keys) {
+        if (keys == null) {
+            return null;
+        }
+        Object value = null;
+        for (String key : keys) {
+            Object candidate = raw.getProperty(key);
+            if (candidate == null) {
+                continue;
+            }
+            // 不允许后读到的别名覆盖相反的启停或布局指令，异常中只暴露来源和字段名。
+            if (value != null && !value.equals(candidate)) {
+                throw new InvalidOverride("conflicting RedisJob source override: " + sourceId + " " + field);
+            }
+            value = candidate;
+        }
+        return value == null ? null : new ConfigurationProperty(field, value, null);
+    }
+
+    /**
+     * 业务作用：区分逐源准入拒绝与 Spring 的一般字段绑定异常。
+     */
+    private static final class InvalidOverride extends IllegalStateException {
+
+        /**
+         * 业务作用：保留阻止调度器发布的来源归属或取值冲突原因。
+         *
+         * <p>参数说明：
+         * @param message 不含配置值的拒绝原因
+         */
+        private InvalidOverride(String message) {
+            super(message);
+        }
     }
 
     /**
@@ -138,7 +183,7 @@ final class RedisJobSourceOverrides {
         // 环境变量中的大写和下划线是编码结果，即使碰巧等于某个原名，也不能据此排除其它来源。
         for (String id : registered) {
             if (!id.equals(sourceId) && matchesEncoding(owner, system, id)) {
-                throw new IllegalStateException("ambiguous RedisJob source override: " + owner);
+                throw new InvalidOverride("ambiguous RedisJob source override: " + owner);
             }
         }
         return true;
@@ -222,7 +267,7 @@ final class RedisJobSourceOverrides {
             }
             // 没有原始键就无法区分同形来源，不能把禁用或布局配置同时应用到多个来源。
             if (ambiguous) {
-                throw new IllegalStateException("ambiguous RedisJob source override: " + sourceId);
+                throw new InvalidOverride("ambiguous RedisJob source override: " + sourceId);
             }
             return new ConfigurationProperty(name, value.getValue(), value.getOrigin());
         };

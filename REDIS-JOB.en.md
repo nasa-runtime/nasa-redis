@@ -578,6 +578,13 @@ Java resolves each field separately in each layer. Multiple aliases can supply t
 layer, that source cannot start. Remove the conflict or set `nasa.redis.job.sources.userCenter.enabled`
 explicitly in the same layer. Other fields can still be inherited. Property order does not determine the outcome.
 
+Layers have the same precedence whether or not they can list their keys. Suppose a higher-priority source only
+supports lookup by name and supplies `nasa.redis.job.sources.ledger.enabled`. Even if `led-ger.enabled` and
+`led_ger.enabled` disagree in a lower layer, the higher value takes effect. A value of `true` permits startup
+and `false` disables the source. Java checks the lower values only if the higher layer omits that field.
+A missing namespace can still come from a lower layer. Startup fails if the effective value cannot be converted
+or if a lookup by name cannot distinguish multiple registered sources.
+
 ```yaml
 nasa:
   redis:

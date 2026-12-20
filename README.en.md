@@ -376,6 +376,8 @@ Use canonical IDs in properties. For example, `nasa.redis.job.sources.primary.en
 source. Java ignores the reserved spelling `PRIMARY` in property keys. Ambiguous environment variables or conflicting
 values for a field at the same priority prevent affected schedulers from starting. Remove the ambiguous variable and
 configure each source explicitly in a properties file.
+Spring resolves each field independently. A higher-priority source that only supports lookup by name
+can still override conflicting values for that field in a lower layer.
 
 ### RedisProxy nonce-idempotent counters
 
