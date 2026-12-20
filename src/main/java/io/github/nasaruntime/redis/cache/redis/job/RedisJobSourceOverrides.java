@@ -9,6 +9,7 @@ import org.springframework.boot.context.properties.source.ConfigurationProperty;
 import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySource;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.core.env.CompositePropertySource;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.PropertySource;
@@ -64,8 +65,10 @@ final class RedisJobSourceOverrides {
         }
         String alias = fold(sourceId);
         var candidates = registered.stream().filter(id -> alias.equals(fold(id))).toList();
+        var layers = new ArrayList<ConfigurationPropertySource>();
+        collectLayers(ConfigurationPropertySources.get(environment), layers);
         var selected = new ArrayList<ConfigurationPropertySource>();
-        for (var layer : ConfigurationPropertySources.get(environment)) {
+        for (var layer : layers) {
             if (!(layer.getUnderlyingSource() instanceof EnumerablePropertySource<?> raw)) {
                 selected.add(nonEnumerable(layer, sourceId, candidates));
                 continue;
@@ -116,6 +119,27 @@ final class RedisJobSourceOverrides {
                 throw invalid;
             }
             throw failure;
+        }
+    }
+
+    /**
+     * 业务作用：按 Spring 查找顺序展开嵌套组合源，保留子源各自的键名编码和逐字段优先级。
+     *
+     * <p>返回：依次追加叶子层，不读取属性值。子源转换失败时向上抛出异常。
+     *
+     * <p>参数说明：
+     * @param sources 当前层按优先级排列的属性源
+     * @param layers 接收展开后可独立查询的属性源
+     */
+    private static void collectLayers(Iterable<ConfigurationPropertySource> sources,
+                                      List<ConfigurationPropertySource> layers) {
+        for (var layer : sources) {
+            // 组合源的枚举接口要求全部子源可枚举。直接枚举会让一个只支持按名查询的子源阻断无关来源启动。
+            if (layer.getUnderlyingSource() instanceof CompositePropertySource composite) {
+                collectLayers(ConfigurationPropertySources.from(composite.getPropertySources()), layers);
+            } else {
+                layers.add(layer);
+            }
         }
     }
 
