@@ -748,6 +748,12 @@ nasa.redis.job.sources[east_1].enabled=true
 点号与方括号写法都保留来源原名。字段可使用 `executor-capacity`、`executorCapacity`
 或 `executor_capacity`，同层同一字段的原始值必须一致。
 
+例如，设置 `NASA_REDIS_JOB_SOURCES_LEDGER_EXECUTOR_CAPACITY=17` 会将 `ledger` 的执行容量设为 17。
+也可使用紧凑写法 `NASA_REDIS_JOB_SOURCES_LEDGER_EXECUTORCAPACITY`。两种写法同级，生效层取值冲突时该来源拒绝启动。
+下划线可以出现在来源名和字段中。调度器按完整字段识别来源，例如 `NASA_REDIS_JOB_SOURCES_NORTH_1_EXECUTOR_CAPACITY`
+可指定唯一匹配的 `north_1`。嵌套字段保留路径分隔符，例如 `WIRE_JSON_DEFAULT_TYPING`，该选项必须保持关闭。
+启动后可通过对应调度器的 `redis_job_executor_capacity` 指标核对登记容量。
+
 ```yaml
 nasa:
   redis:

@@ -31,7 +31,6 @@ final class RedisJobSourceOverrides {
     private static final String PREFIX = "nasa.redis.job.sources";
     private static final String ENV_PREFIX = "NASA_REDIS_JOB_SOURCES_";
     private static final String WIRE_PATH = ".wire.json.";
-    private static final String WIRE_ENV = "_WIRE_JSON_";
     private static final Pattern FIELD_DASH = Pattern.compile("-([a-z])");
 
     /**
@@ -80,9 +79,14 @@ final class RedisJobSourceOverrides {
             var exact = new HashMap<ConfigurationPropertyName, List<String>>();
             var fallback = new HashMap<ConfigurationPropertyName, List<String>>();
             var ambiguous = new HashSet<String>();
+            var environmentKeys = new ArrayList<String>();
             for (String key : raw.getPropertyNames()) {
-                boolean system = raw instanceof SystemEnvironmentPropertySource && key.startsWith(ENV_PREFIX);
-                String path = path(key, system);
+                // 来源和多词字段都可能包含下划线。等 Binder 指明完整字段后再切分，避免把容量等限制误归给其它来源。
+                if (raw instanceof SystemEnvironmentPropertySource && key.startsWith(ENV_PREFIX)) {
+                    environmentKeys.add(key);
+                    continue;
+                }
+                String path = path(key);
                 if (path == null) {
                     continue;
                 }
@@ -97,10 +101,10 @@ final class RedisJobSourceOverrides {
                     continue;
                 }
                 String owner = path.substring(0, split);
-                if (!system && owner.startsWith("[") && owner.endsWith("]")) {
+                if (owner.startsWith("[") && owner.endsWith("]")) {
                     owner = owner.substring(1, owner.length() - 1);
                 }
-                var match = classify(owner, system, sourceId, registered);
+                var match = classify(owner, false, sourceId, registered);
                 if (match == Match.NONE) {
                     continue;
                 }
@@ -113,10 +117,13 @@ final class RedisJobSourceOverrides {
                 index.computeIfAbsent(field, ignored -> new ArrayList<>()).add(key);
             }
             // 高层可能只能按名查询。由 Binder 逐字段决定访问哪一层，不能提前用低层冲突阻断已覆盖的字段。
-            if (!exact.isEmpty() || !fallback.isEmpty()) {
+            if (!exact.isEmpty() || !fallback.isEmpty() || !environmentKeys.isEmpty()) {
                 selected.add(field -> {
                     var value = readField(raw, sourceId, field, exact.get(field), Set.of());
-                    return value != null ? value : readField(raw, sourceId, field, fallback.get(field), ambiguous);
+                    if (value != null) {
+                        return value;
+                    }
+                    return readAliases(raw, sourceId, field, fallback.get(field), ambiguous, environmentKeys, registered);
                 });
             }
         }
@@ -151,6 +158,51 @@ final class RedisJobSourceOverrides {
                 layers.add(layer);
             }
         }
+    }
+
+    /**
+     * 业务作用：按完整字段后缀识别环境变量的来源，与同层普通别名一起裁决归属和取值冲突。
+     *
+     * <p>参数说明：
+     * @param raw 当前配置层
+     * @param sourceId 正在绑定的规范来源
+     * @param field Binder 请求的完整字段路径，包含绑定根节点
+     * @param aliases 当前字段的普通别名键，缺失时为 null
+     * @param ambiguous 当前层归属不唯一的普通别名键
+     * @param environmentKeys 当前层全部逐源环境变量键
+     * @param registered 已登记的任务来源，用于检查环境变量是否会同时指向多个来源
+     * @return 当前层的唯一有效值，缺值时返回 null 继续继承。生效的别名归属不明或值冲突时拒绝启动。
+     */
+    private static ConfigurationProperty readAliases(PropertySource<?> raw, String sourceId,
+                                                     ConfigurationPropertyName field, List<String> aliases,
+                                                     Set<String> ambiguous, List<String> environmentKeys,
+                                                     Set<String> registered) {
+        if (environmentKeys.isEmpty() || field.getNumberOfElements() < 2) {
+            return readField(raw, sourceId, field, aliases, ambiguous);
+        }
+        // Spring 环境变量查询把连字符映射为下划线，Boot 紧凑拼写则省略连字符。两者都保留嵌套路径。
+        String path = field.subName(1).toString();
+        String separated = "_" + environmentId(path);
+        String compact = "_" + environmentId(path.replace("-", ""));
+        var keys = aliases == null ? new ArrayList<String>() : new ArrayList<>(aliases);
+        var conflicts = new HashSet<>(ambiguous);
+        for (String key : environmentKeys) {
+            String suffix = key.endsWith(separated) ? separated : compact;
+            if (!key.endsWith(suffix) || key.length() <= ENV_PREFIX.length() + suffix.length()) {
+                continue;
+            }
+            String owner = key.substring(ENV_PREFIX.length(), key.length() - suffix.length());
+            var match = classify(owner, true, sourceId, registered);
+            if (match == Match.NONE) {
+                continue;
+            }
+            // 两种写法同级，不能用枚举顺序决定执行上限，也不能将同一个环境变量同时分配给多个调度器。
+            if (match == Match.AMBIGUOUS) {
+                conflicts.add(key);
+            }
+            keys.add(key);
+        }
+        return readField(raw, sourceId, field, keys, conflicts);
     }
 
     /**
@@ -271,30 +323,18 @@ final class RedisJobSourceOverrides {
     }
 
     /**
-     * 业务作用：从配置键中保留来源原始拼写，支持属性文件、方括号映射和系统环境变量。
+     * 业务作用：从普通配置键中保留来源原始拼写，支持属性文件和方括号映射。
      *
      * <p>参数说明：
      * @param key 属性源公开的原始键
-     * @param system 是否已识别出逐源环境变量前缀
      * @return 来源和属性组成的路径，非逐源配置返回 null。
      */
-    private static String path(String key, boolean system) {
+    private static String path(String key) {
         if (key.startsWith(PREFIX + ".")) {
             return key.substring(PREFIX.length() + 1);
         }
         if (key.startsWith(PREFIX + "[")) {
             return key.substring(PREFIX.length());
-        }
-        if (system) {
-            String rest = key.substring(ENV_PREFIX.length());
-            int split = rest.lastIndexOf('_');
-            if (split > 0) {
-                int nested = split + 1 - WIRE_ENV.length();
-                if (nested > 0 && rest.startsWith(WIRE_ENV, nested) && rest.endsWith("_DEFAULTTYPING")) {
-                    split = nested;
-                }
-                return rest.substring(0, split) + rest.substring(split).replace('_', '.').toLowerCase(Locale.ROOT);
-            }
         }
         return null;
     }

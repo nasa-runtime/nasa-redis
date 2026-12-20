@@ -601,6 +601,13 @@ or `nasa.redis.job.sources[north_1].namespace=finance` to select a job namespace
 Both dotted and bracketed keys preserve the ID. Field spellings such as `executor-capacity`,
 `executorCapacity`, and `executor_capacity` must agree on the raw value within a layer.
 
+Set `NASA_REDIS_JOB_SOURCES_LEDGER_EXECUTOR_CAPACITY=17` to give `ledger` an executor capacity of 17.
+The compact form `NASA_REDIS_JOB_SOURCES_LEDGER_EXECUTORCAPACITY` has equal priority. Conflicting values
+in the effective layer prevent that source from starting. The scheduler matches the entire field suffix,
+so `NASA_REDIS_JOB_SOURCES_NORTH_1_EXECUTOR_CAPACITY` can select `north_1` when the ID is unambiguous.
+Keep separators in nested paths such as `WIRE_JSON_DEFAULT_TYPING`. This option must remain disabled.
+After startup, check the scheduler’s `redis_job_executor_capacity` metric for the registered capacity.
+
 ```yaml
 nasa:
   redis:
