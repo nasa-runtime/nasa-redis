@@ -431,6 +431,7 @@ Map<String, Long> metrics = scheduler.metrics().snapshot();
 
 逐源属性请用规范名，例如用 `nasa.redis.job.sources.primary.enabled=false` 关闭默认源。
 Spring 配置按字段继承。只能按名称查询的高优先级属性源也能覆盖低层同一字段的冲突值。
+查询时保留登记原名，包括 `ArchiveEast` 的大小写与 `north_1` 的下划线。三端访问同一任务时，来源名和命名空间必须一致。
 普通属性中的 `PRIMARY` 不生效。环境变量无法区分已登记来源，或同层同一字段的有效配置互相冲突时，
 相关 Scheduler 拒绝启动。请移除歧义变量，并在属性文件中逐个指定来源。
 

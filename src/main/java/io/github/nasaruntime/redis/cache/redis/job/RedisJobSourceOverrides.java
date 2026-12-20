@@ -11,6 +11,7 @@ import org.springframework.boot.context.properties.source.ConfigurationPropertyS
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 业务作用：按代理登记的原始身份分离逐源配置，只有属性字段参与 Spring 宽松绑定。
@@ -29,6 +31,7 @@ final class RedisJobSourceOverrides {
     private static final String ENV_PREFIX = "NASA_REDIS_JOB_SOURCES_";
     private static final String WIRE_PATH = ".wire.json.";
     private static final String WIRE_ENV = "_WIRE_JSON_";
+    private static final Pattern FIELD_DASH = Pattern.compile("-([a-z])");
 
     /**
      * 业务作用：仅供调度器在创建来源时调用，不持有全局配置快照。
@@ -60,11 +63,11 @@ final class RedisJobSourceOverrides {
             }
         }
         String alias = fold(sourceId);
-        boolean ambiguous = registered.stream().anyMatch(id -> !id.equals(sourceId) && alias.equals(fold(id)));
+        var candidates = registered.stream().filter(id -> alias.equals(fold(id))).toList();
         var selected = new ArrayList<ConfigurationPropertySource>();
         for (var layer : ConfigurationPropertySources.get(environment)) {
             if (!(layer.getUnderlyingSource() instanceof EnumerablePropertySource<?> raw)) {
-                selected.add(nonEnumerable(layer, sourceId, ambiguous));
+                selected.add(nonEnumerable(layer, sourceId, candidates));
                 continue;
             }
             var exact = new HashMap<ConfigurationPropertyName, List<String>>();
@@ -126,8 +129,8 @@ final class RedisJobSourceOverrides {
      * @param keys 同一来源、同一优先级下该字段的原始键，未声明时为 null
      * @return 唯一有效值对应的属性，未提供值时返回 null 以继续查找，值冲突时拒绝启动。
      */
-    private static ConfigurationProperty readField(EnumerablePropertySource<?> raw, String sourceId,
-                                                    ConfigurationPropertyName field, List<String> keys) {
+    private static ConfigurationProperty readField(PropertySource<?> raw, String sourceId,
+                                                   ConfigurationPropertyName field, List<String> keys) {
         if (keys == null) {
             return null;
         }
@@ -246,22 +249,63 @@ final class RedisJobSourceOverrides {
     }
 
     /**
-     * 业务作用：为不能枚举原始键的属性源保留按需读取，同时限制其对同形来源的影响。
+     * 业务作用：为只能按名查询的属性源构造原始键，来源保持登记拼写，仅转换属性字段。
+     *
+     * <p>参数说明：
+     * @param id 登记表中的原始来源标识
+     * @param field 去掉绑定根节点后的字段路径
+     * @return 点号和方括号形式的同层候选键，嵌套路径保留层级。
+     */
+    private static List<String> originalKeys(String id, String field) {
+        var keys = new ArrayList<String>();
+        var prefixes = List.of(PREFIX + "." + id + ".", PREFIX + "[" + id + "].", PREFIX + ".[" + id + "].");
+        var camel = FIELD_DASH.matcher(field).replaceAll(match -> match.group(1).toUpperCase(Locale.ROOT));
+        for (String prefix : prefixes) {
+            keys.add(prefix + field);
+            if (!camel.equals(field)) {
+                keys.add(prefix + camel);
+                keys.add(prefix + field.replace('-', '_'));
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * 业务作用：按字段优先查询登记原名，避免大小写或下划线被折叠后遗漏禁用和命名空间。
      *
      * <p>参数说明：
      * @param layer 当前配置层
      * @param sourceId 待绑定的来源
-     * @param ambiguous 是否有其它来源共享宽松拼写
-     * @return 只读取当前来源字段的配置层。找到值但无法确认唯一归属时拒绝。
+     * @param candidates 共享宽松拼写的全部登记标识，包括当前来源
+     * @return 仅在高层未提供该字段时读取当前层。取值归属不唯一时拒绝创建调度器。
      */
     private static ConfigurationPropertySource nonEnumerable(
-            ConfigurationPropertySource layer, String sourceId, boolean ambiguous) {
-        var prefix = ConfigurationPropertyName.adapt(PREFIX + "." + sourceId, '.');
+            ConfigurationPropertySource layer, String sourceId, List<String> candidates) {
+        var normalized = ConfigurationPropertyName.adapt(sourceId, '.');
+        var prefix = ConfigurationPropertyName.of(PREFIX).append(normalized);
+        boolean ambiguous = candidates.size() > 1;
         return name -> {
             if (name.getNumberOfElements() < 2) {
                 return null;
             }
-            var value = layer.getConfigurationProperty(prefix.append(name.subName(1)));
+            var field = name.subName(1);
+            if (layer.getUnderlyingSource() instanceof PropertySource<?> raw) {
+                // 不可枚举的提供方可能自行折叠键名。逐个检查同形来源，防止仅一方命中时另一方误用根配置。
+                for (String id : candidates) {
+                    var exact = readField(raw, id, name, originalKeys(id, field.toString()));
+                    if (exact != null) {
+                        if (ambiguous) {
+                            throw new InvalidOverride("ambiguous RedisJob source override: " + sourceId);
+                        }
+                        return exact;
+                    }
+                }
+            }
+            // 仅在原名缺值时兼容 Spring 规范键。禁止把路径层级不同的名称或保留名借给当前来源。
+            if (!RedisJobNames.isSourceId(normalized.toString()) || !fold(sourceId).equals(fold(normalized.toString()))) {
+                return null;
+            }
+            var value = layer.getConfigurationProperty(prefix.append(field));
             if (value == null) {
                 return null;
             }

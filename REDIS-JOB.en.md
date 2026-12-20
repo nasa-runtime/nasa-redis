@@ -585,6 +585,12 @@ and `false` disables the source. Java checks the lower values only if the higher
 A missing namespace can still come from a lower layer. Startup fails if the effective value cannot be converted
 or if a lookup by name cannot distinguish multiple registered sources.
 
+Within each layer, Java queries the registered spelling first and tries the Spring-normalized path only
+if the value is missing. Set `nasa.redis.job.sources.ArchiveEast.enabled=false` to disable that source
+or `nasa.redis.job.sources[north_1].namespace=finance` to select a job namespace.
+Both dotted and bracketed keys preserve the ID. Field spellings such as `executor-capacity`,
+`executorCapacity`, and `executor_capacity` must agree on the raw value within a layer.
+
 ```yaml
 nasa:
   redis:

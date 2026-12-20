@@ -732,6 +732,12 @@ nasa.redis.job.sources[east_1].enabled=true
 高层未提供该字段时才检查低层的取值冲突。若高层未设置命名空间，则继续从低层读取命名空间。
 高层值无法转换时启动失败。只能按名称查询的属性源无法区分多个同形来源时，也会拒绝启动。
 
+按名查询时，每层先查登记原名，缺值时才尝试 Spring 规范化路径。可使用
+`nasa.redis.job.sources.ArchiveEast.enabled=false` 禁止该来源启动，也可用
+`nasa.redis.job.sources[north_1].namespace=finance` 指定任务命名空间。
+点号与方括号写法都保留来源原名。字段可使用 `executor-capacity`、`executorCapacity`
+或 `executor_capacity`，同层同一字段的原始值必须一致。
+
 ```yaml
 nasa:
   redis:
