@@ -67,7 +67,7 @@ final class RedisJobSourceOverrides {
         var candidates = registered.stream().filter(id -> alias.equals(fold(id))).toList();
         String encoded = environmentId(sourceId);
         var peers = registered.stream()
-                .filter(id -> !sourceId.equals(id) && encoded.equals(environmentId(id)))
+                .filter(id -> !alias.equals(fold(id)) && encoded.equals(environmentId(id)))
                 .toList();
         var layers = new ArrayList<ConfigurationPropertySource>();
         collectLayers(ConfigurationPropertySources.get(environment), layers);
@@ -311,6 +311,40 @@ final class RedisJobSourceOverrides {
     }
 
     /**
+     * 业务作用：在只能按名查询的层中，逐个核实同形来源能否按登记原名独立取得当前字段。
+     *
+     * <p>参数说明：
+     * @param raw 保存当前层原始属性的提供方
+     * @param sourceId 正在绑定的登记原名
+     * @param candidates 共享宽松拼写的登记来源，包含当前来源
+     * @param name Binder 当前请求的完整属性名
+     * @return 全组缺值时继续向下查找。各原名的值均独立时仅返回当前来源的值，否则拒绝绑定。
+     */
+    private static ConfigurationProperty originalField(PropertySource<?> raw, String sourceId,
+                                                       List<String> candidates, ConfigurationPropertyName name) {
+        String field = name.subName(1).toString();
+        if (candidates.size() == 1) {
+            return readField(raw, sourceId, name, originalKeys(sourceId, field));
+        }
+        ConfigurationProperty selected = null;
+        var values = new HashSet<>();
+        for (String id : candidates) {
+            var value = readField(raw, id, name, originalKeys(id, field));
+            if (value != null) {
+                values.add(value.getValue());
+                if (id.equals(sourceId)) {
+                    selected = value;
+                }
+            }
+        }
+        // 缺少任一原名或多个原名共用同一值时无法证明归属，不能让某个来源误用根配置或其它来源的覆盖。
+        if (!values.isEmpty() && values.size() != candidates.size()) {
+            throw new InvalidOverride("ambiguous RedisJob source override: " + sourceId);
+        }
+        return selected;
+    }
+
+    /**
      * 业务作用：在无法枚举原始键时复核同一环境变量可能对应的其它来源，避免单个覆盖值跨源生效。
      *
      * <p>参数说明：
@@ -338,7 +372,7 @@ final class RedisJobSourceOverrides {
      * @param layer 当前配置层
      * @param sourceId 待绑定的来源
      * @param candidates 共享宽松拼写的全部登记标识，包括当前来源
-     * @param peers 可能被 Spring 转换为相同环境变量名的其它来源
+     * @param peers 宽松拼写不同但环境变量编码相同的其它来源
      * @return 仅在高层未提供该字段时读取当前层。取值归属不唯一时拒绝创建调度器。
      */
     private static ConfigurationPropertySource nonEnumerable(
@@ -352,14 +386,10 @@ final class RedisJobSourceOverrides {
             }
             var field = name.subName(1);
             if (layer.getUnderlyingSource() instanceof PropertySource<?> raw) {
-                // 不可枚举的提供方可能自行折叠键名。逐个检查同形来源，防止仅一方命中时另一方误用根配置。
-                for (String id : candidates) {
-                    var exact = readField(raw, id, name, originalKeys(id, field.toString()));
-                    if (exact == null) {
-                        continue;
-                    }
+                var exact = originalField(raw, sourceId, candidates, name);
+                if (exact != null) {
                     // 按名查询可能委托给环境变量。无法证明归属时拒绝发布，防止任务写入另一来源指定的空间。
-                    if (ambiguous || sharedLookup(raw, peers, field.toString(), exact.getValue())) {
+                    if (sharedLookup(raw, peers, field.toString(), exact.getValue())) {
                         throw new InvalidOverride("ambiguous RedisJob source override: " + sourceId);
                     }
                     return exact;
