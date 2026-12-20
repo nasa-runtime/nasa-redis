@@ -19,6 +19,13 @@ Use the same Redis source `primary`, namespace `billing`, manual job `wallet-swe
 
 For shared counters, use the Java-compatible profile and the same layout marker (`redisProxy` for `primary`). A retry returns the original value. Keep Fanout cancellation and cleanup under one compatible coordinator implementation per source and namespace. See [setup, handlers, permissions and failure outcomes](REDIS-JOB-INTEROP.en.md).
 
+### From submission to takeover
+
+1. Point the same source at the same Redis data on all three clients. Match the protocol version, namespace, schedule shard count, Fanout bucket count, dispatch group and notification mode. Give each replica its own identity. Match worker, contract revision, schema and codec on executors.
+2. Save the `qualifier`, `namespace`, job name, `requestId` and Run ID. Retry an uncertain submission with the original request. Read `scheduler.findRun("wallet-sweep", runId)` and wait for a terminal state to determine the outcome.
+3. After executor loss, wait for lease expiry and a new claim. Call `context.checkpoint()` before writing from a Java handler. Downstream systems must deduplicate the action and reject stale `attemptToken` values. Use the stable `executionKey` for each Fanout shard.
+4. Check `scheduler.namespace()`, `scheduler.health()` and `scheduler.metrics()` per source. If capacity or routing is unexpected, inspect effective overrides before proceeding. Never resubmit on the default source as a fallback.
+
 ## Capabilities and boundaries
 
 The runtime supports Spring six-field Cron, fixed rate, fixed delay, manual triggers; `SERIAL_QUEUE`,
@@ -28,8 +35,9 @@ PEL takeover, and visibility redispatch. Fanout includes capability selection, r
 root cancellation, terminal aggregation, and bounded cleanup. Redis standalone and Cluster and JSON/PROTOBUF/RAW are supported.
 
 It does not provide external exactly-once effects, cross-slot transactions, automatic fencing of external resources
-during a partition, unlimited history or permanent idempotency, a graphical console, or Go/Rust SDKs.
-This artifact is the Java runtime; other runtimes must implement the full compatible protocol.
+during a partition, unlimited history, permanent idempotency or a graphical console.
+
+The JAR provides the Java runtime. Go services import `nasa/nadis/job` and Rust applications enable `redis-job` on `nasa`. All three share definitions, Runs and leases in Redis while managing their own connections and executors.
 
 ## Migrating old key layouts
 

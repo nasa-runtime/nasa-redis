@@ -10,6 +10,7 @@ authorize an upload; a successful local build does not grant upload authorizatio
 - The root README introduces the value, architecture, safety ordering, boundaries, and prerequisites on its first screen.
 - Decentralized RedisJob scheduling/Fanout and RedisPartition ownership/keyed execution have independent architecture
   explanations, consistent with the POM description and public Javadoc.
+- The [Java, Go and Rust guide](REDIS-JOB-INTEROP.en.md), both READMEs and package Javadoc agree on source and layout identity, submission, Run lookup, lease loss, Fanout coordinator scope and nonce retention.
 - Consumption modes are PROXY/PARTITION only. PARTITION source/group/stream semantics agree across the README introduction,
   execution-domain section, POM, and Javadoc, including domain counts, fixed shares, cross-domain key order, and shared backends.
 - Default scope, explicit Runner restrictions, full-topology preflight, mode migration, and in-flight ownership drain agree

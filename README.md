@@ -10,7 +10,7 @@
 Stream 派发和 `XAUTOCLAIM` 完成故障恢复；根任务还可以按实际具备某个 Worker 能力的节点冻结快照，
 向全体目标一对一 Fanout 分片，并对通知回执、重发、重分配、取消和聚合终态负责。
 
-**Java、Rust 和 Go 可以共享 RedisJob 任务记录和 nonce 计数凭证。** [三端接入与调用示例](REDIS-JOB-INTEROP.md)介绍如何跨语言提交、重试和处理 Fanout。
+**Java、Go、Rust 可以共同调度 RedisJob。** Java 发起的任务可由 Go 执行，租约过期后 Rust 可接管。各来源独立登记任务和执行容量。三端还可以复用 nonce 计数凭证。见[三端配置、调用与 Fanout 边界](REDIS-JOB-INTEROP.md)。
 
 另一项核心能力是 [RedisPartition](REDIS-PARTITION.md)：按稳定业务键把消息路由到固定 Redis Stream 分区，
 以每分区独占锁、Redis 服务端时间成员心跳、通知加周期再平衡、`XAUTOCLAIM` 和 ACK fencing，保证集群中
@@ -32,7 +32,7 @@ Task，Future 真实结束后再以 holder-fenced Lua 原子确认。批量传�
 <dependency>
     <groupId>io.github.nasa-runtime</groupId>
     <artifactId>nasa-redis</artifactId>
-    <version>2.0.3</version>
+    <version>2.0.4</version>
 </dependency>
 ```
 
@@ -44,6 +44,8 @@ RedisJob 默认使用 Redis 7+ 的 Sharded Pub/Sub；选择
 `BROADCAST` 降级模式时最低要求 Redis 6.2，并需要评估普通 Pub/Sub 在 Cluster 总线上的放大量。
 
 ## Java、Rust 和 Go 的 RedisJob 与计数互通
+
+Spring 应用开启 `@EnableRedis`、`@EnableRedisJob` 和 `nasa.redis.job.enabled=true`。为任务指定 `qualifier = "primary"`，设置 `nasa.redis.job.namespace=billing`。用 `RedisJobSchedulers.scheduler("primary")` 获取调度器，用 `scheduler.findRun("wallet-sweep", runId)` 查询执行结果。容器负责停机。
 
 三端连接相同 Redis，使用来源 `primary`、命名空间 `billing`、手工任务 `wallet-sweep` 和同名 JSON schema。在去重记录有效期内，用原参数重试请求 `settle-42` 会得到同一个 Run ID。
 

@@ -22,6 +22,7 @@ https://github.com/nasa-runtime/nasa-redis/security/advisories/new
   或公开配置。
 - RedisJob 与 RedisPartition 通过租约和 fencing 限制过期实例继续提交 Redis 控制面状态，但无法撤销已经
   发往数据库、消息系统或远程接口的副作用。Handler 和消费逻辑必须使用稳定业务键实现幂等。
+- 共享 RedisJob 时，来源和命名空间只决定路由。业务入口应校验调用者对目标来源、任务及操作的权限，按来源限制 Redis 访问。掌握 Run ID 或读取到令牌不会授予控制权。
 - RedisJob 的跨语言 JSON 映射默认不接受 JVM 类型元数据；任务契约的 `contractRevision`、`schemaId` 或
   `codec` 不一致时应拒绝执行，不能绕过兼容性校验。
 - nonce 计数保证只覆盖配置的幂等窗口，不是永久事件账本。窗口长度、Redis 数据持久性和业务对账能力必须

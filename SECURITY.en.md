@@ -20,6 +20,7 @@ the response, and coordinate disclosure. Use GitHub Issues for ordinary defects 
   credentials in logs, issues, examples, or public configuration.
 - RedisJob and RedisPartition use leases and fencing to prevent stale instances from committing Redis control state.
   They cannot revoke effects already sent to databases, messaging systems, or remote APIs. Handlers must use stable business idempotency keys.
+- RedisJob sources and namespaces determine routing. Authorize callers for the selected source, job and operation, and restrict Redis access per source. Knowing a Run ID or reading a token grants no control rights.
 - RedisJob's cross-language JSON mapping rejects JVM type metadata by default. Incompatible `contractRevision`,
   `schemaId`, or `codec` must reject execution, without bypassing contract checks.
 - Nonce counters cover only their configured idempotency window and are not permanent event ledgers. Window length,

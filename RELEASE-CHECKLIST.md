@@ -10,6 +10,7 @@
 - 根 README 首屏准确说明组件价值、运行架构、关键安全顺序、能力边界和接入前提。
 - RedisJob 的无中心调度与 Fanout、RedisPartition 的分区认领与本地按键执行在根 README 中都有独立架构说明，
   POM 描述与对应公开 Javadoc 使用一致定位。
+- [三端调用指南](REDIS-JOB-INTEROP.md)与中英文入口、包级 Javadoc 一致，写明 Java、Go、Rust 的来源和布局、提交与查询、失权后的写入限制、Fanout 协调器范围和 nonce 有效期。
 - Stream 消费模式仅为 PROXY/PARTITION；PARTITION 的 source/group/stream 在 README 首屏、独立执行域章节、
   POM 描述与 Javadoc 中含义一致，明确域数量、固定份额、跨域同 key 顺序与共享后端边界。
 - 默认 scope、显式 Runner 限制、完整拓扑预检、旧模式迁移及执行中责任排干均与配置和公开 API 一致。

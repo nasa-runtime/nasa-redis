@@ -10,7 +10,7 @@ Redis infrastructure for **JDK 21 or later**. Its central capability is decentra
 and `XAUTOCLAIM` support recovery. A root job can freeze a snapshot of nodes that actually provide a compatible Worker,
 partition input one-to-one across those members, and manage Fanout receipts, redelivery, reassignment, cancellation, and aggregation.
 
-**Java, Rust and Go can share RedisJob runs and nonce receipts.** See [cross-language calls and configuration](REDIS-JOB-INTEROP.en.md) for manual triggers, retries and Fanout boundaries.
+**Java, Go and Rust can schedule RedisJob work together.** Go can execute a job submitted from Java, and Rust can take over after lease expiry. Each source has its own jobs and execution budget. All three clients can also share nonce receipts. See [setup, calls and Fanout boundaries](REDIS-JOB-INTEROP.en.md).
 
 [RedisPartition](REDIS-PARTITION.en.md) routes stable business keys to fixed Redis Stream partitions. Exclusive locks,
 Redis-time membership, notification-driven and periodic rebalancing, `XAUTOCLAIM`, and acknowledgment fencing grant
@@ -34,7 +34,7 @@ Counters change a logical value at most once per business nonce within the confi
 <dependency>
     <groupId>io.github.nasa-runtime</groupId>
     <artifactId>nasa-redis</artifactId>
-    <version>2.0.3</version>
+    <version>2.0.4</version>
 </dependency>
 ```
 
@@ -45,6 +45,8 @@ Stream takeover needs Redis 6.2+ for `XAUTOCLAIM`. RedisJob's default Sharded Pu
 supports Redis 6.2 but requires assessing ordinary Pub/Sub amplification on the Cluster bus.
 
 ## RedisJob and counters across Java, Rust and Go
+
+In Spring enable `@EnableRedis`, `@EnableRedisJob` and `nasa.redis.job.enabled=true`. Set the job's `qualifier = "primary"` and `nasa.redis.job.namespace=billing`. Get the scheduler from `RedisJobSchedulers.scheduler("primary")`, then call `scheduler.findRun("wallet-sweep", runId)` to inspect execution. Spring owns shutdown.
 
 Use the same Redis source `primary`, namespace `billing`, manual job `wallet-sweep` and JSON schema `wallet-sweep`. Retry request `settle-42` with its original payload to recover the same Run ID while the record exists.
 

@@ -20,6 +20,13 @@ RedisJob 是 `nasa-redis` 内置的 Redis 原生分布式任务调度器。它�
 
 共享计数器时选择 Java 兼容协议，统一布局标识，默认来源 `primary` 对应 `redisProxy`。重复请求返回首次值。同一来源和命名空间内的 Fanout 取消与回收应交给一种兼容的协调器实现。详见[三端初始化、处理器、权限和失败语义](REDIS-JOB-INTEROP.md)。
 
+### 从提交到接管
+
+1. 在三端为同一来源选择同一份 Redis 数据。对齐协议版本、命名空间、调度分片数、Fanout 桶数、消费组和通知模式。每个副本使用独立身份，执行节点登记一致的 Worker、合同修订号、schema 和编码。
+2. 记录 `qualifier`、`namespace`、任务名、`requestId` 和 Run ID。提交回包不明时按原请求重试。用 `scheduler.findRun("wallet-sweep", runId)` 读回状态。只有终态才能判定执行结果。
+3. 执行器失联时，等待租约过期和新执行器重新领取。Java Handler 在写入前调用 `context.checkpoint()`，外部系统对同一业务操作去重并拒绝过期的 `attemptToken`。Fanout 分片按稳定的 `executionKey` 去重。
+4. 按来源检查 `scheduler.namespace()`、`scheduler.health()` 和 `scheduler.metrics()`。若登记容量或任务位置不符，先核对生效的逐源配置。不要切换到默认来源补投。
+
 ## 能力边界
 
 RedisJob 提供：
@@ -40,8 +47,9 @@ RedisJob 不提供：
 - 跨 Redis slot 的事务；
 - 网络分区下对外部资源的自动 fencing；
 - 无限任务历史或永久幂等记录；
-- 可视化管理控制台；
-- Go 或 Rust SDK。本制品只包含 Java 运行时，其线协议和能力合同允许其它运行时实现兼容客户端。
+- 可视化管理控制台。
+
+Java JAR 提供本端运行时。Go 服务引入 `nasa/nadis/job`，Rust 应用启用 `nasa` 的 `redis-job` 特性。三端通过 Redis 共享定义、Run 和租约，各自管理连接与执行器。
 
 ## 旧键布局迁移边界
 
